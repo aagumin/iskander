@@ -28,29 +28,32 @@ def paired_comparisons(rows: list[dict]) -> list[dict]:
     comparisons = []
     for (batch_size, concurrency), targets in sorted(by_case.items()):
         arrow = targets.get("arrow-flight")
-        triton = targets.get("triton-grpc")
-        if not arrow or not triton:
+        if not arrow:
             continue
         arrow_summary = arrow["summary"]
-        triton_summary = triton["summary"]
-        comparisons.append(
-            {
-                "batch_size": batch_size,
-                "concurrency": concurrency,
-                "triton_rps_vs_arrow": ratio(
-                    triton_summary["request_rps"],
-                    arrow_summary["request_rps"],
-                ),
-                "triton_mean_latency_vs_arrow": ratio(
-                    arrow_summary["mean_ms"],
-                    triton_summary["mean_ms"],
-                ),
-                "triton_p95_latency_vs_arrow": ratio(
-                    arrow_summary["p95_ms"],
-                    triton_summary["p95_ms"],
-                ),
-            }
-        )
+        for target, row in sorted(targets.items()):
+            if target == "arrow-flight":
+                continue
+            summary = row["summary"]
+            comparisons.append(
+                {
+                    "batch_size": batch_size,
+                    "concurrency": concurrency,
+                    "target": target,
+                    "rps_vs_arrow": ratio(
+                        summary["request_rps"],
+                        arrow_summary["request_rps"],
+                    ),
+                    "mean_latency_vs_arrow": ratio(
+                        arrow_summary["mean_ms"],
+                        summary["mean_ms"],
+                    ),
+                    "p95_latency_vs_arrow": ratio(
+                        arrow_summary["p95_ms"],
+                        summary["p95_ms"],
+                    ),
+                }
+            )
     return comparisons
 
 
@@ -65,14 +68,14 @@ def print_results(rows: list[dict]) -> None:
     comparisons = paired_comparisons(rows)
     if comparisons:
         print()
-        print("| batch | conc | triton rps / arrow | arrow mean / triton mean | arrow p95 / triton p95 |")
-        print("| ---: | ---: | ---: | ---: | ---: |")
+        print("| batch | conc | target | target rps / arrow | arrow mean / target mean | arrow p95 / target p95 |")
+        print("| ---: | ---: | --- | ---: | ---: | ---: |")
         for row in comparisons:
             print(
-                f"| {row['batch_size']} | {row['concurrency']} | "
-                f"{row['triton_rps_vs_arrow']:.3f} | "
-                f"{row['triton_mean_latency_vs_arrow']:.3f} | "
-                f"{row['triton_p95_latency_vs_arrow']:.3f} |"
+                f"| {row['batch_size']} | {row['concurrency']} | {row['target']} | "
+                f"{row['rps_vs_arrow']:.3f} | "
+                f"{row['mean_latency_vs_arrow']:.3f} | "
+                f"{row['p95_latency_vs_arrow']:.3f} |"
             )
 
 

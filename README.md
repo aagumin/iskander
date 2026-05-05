@@ -202,13 +202,15 @@ Later: dynamic batching across streams, backpressure, per-model concurrency, cop
 
 ## Benchmarks
 
-The `benchmarks/onnx-serving` harness compares Iskander over Arrow Flight with NVIDIA Triton Inference Server over gRPC using the same dynamic-batch ONNX model. It is designed for local and Kubernetes runs, with client-observed latency and throughput including serialization, network hop, server inference, and response deserialization.
+The `benchmarks/onnx-serving` harness compares Iskander over Arrow Flight with NVIDIA Triton Inference Server over gRPC and Seldon MLServer over gRPC using the same dynamic-batch ONNX model. The MLServer target uses a small custom MLServer runtime backed by `onnxruntime`. The harness is designed for local and Kubernetes runs, with client-observed latency and throughput including serialization, network hop, server inference, and response deserialization.
 
 ```bash
 uv run benchmarks/onnx-serving/scripts/prepare_dynamic_mlp.py
+uv run benchmarks/onnx-serving/scripts/prepare_mlserver_repo.py
 uv run benchmarks/onnx-serving/scripts/compare_results.py \
   benchmarks/onnx-serving/results/arrow-flight.json \
-  benchmarks/onnx-serving/results/triton-grpc.json
+  benchmarks/onnx-serving/results/triton-grpc.json \
+  benchmarks/onnx-serving/results/mlserver-grpc.json
 ```
 
 Server-side profiling is available with `--profile-jsonl`; see [docs/profiling.md](docs/profiling.md). Benchmark methodology and bias limits are documented in [benchmarks/onnx-serving/README.md](benchmarks/onnx-serving/README.md).
@@ -218,34 +220,36 @@ The harness includes two workloads:
 - `dynamic-mlp`: one `float32[batch, 784]` input and one `float32[batch, 10]` output.
 - `complex-io`: four inputs across `float32` and `int64`, including a rank-3 tensor, and two `float32` outputs.
 
-### Benchmark Evidence: Arrow Flight vs Triton gRPC
+### Benchmark Evidence: Arrow Flight vs Triton gRPC vs MLServer gRPC
 
 The latest local `dynamic-mlp` benchmark used:
 
 ```bash
 uv run benchmarks/onnx-serving/scripts/run_profiles.py \
+  --targets arrow-flight,triton-grpc,mlserver-grpc \
   --batch-sizes 1,8,16,32,64,128 \
-  --concurrencies 8 \
-  --requests 1000 --warmup 100 --repeats 1 \
+  --concurrencies 4 \
+  --requests 1000 --warmup 100 --repeats 3 \
   --input-mode random --seed 42
 ```
 
-Environment: local machine, both servers on localhost, same generated dynamic ONNX MLP, CPU execution, client-observed end-to-end latency. These results are evidence for this Arrow-native batch workload, not a universal claim that Iskander is faster for every model, hardware target, or deployment topology.
+Environment: MacBook Pro M4, localhost, same generated dynamic ONNX MLP, CPU execution, client concurrency `4`, deterministic random payloads, client-observed end-to-end latency. Iskander and MLServer used ONNX Runtime with `intra_threads = 4` / `inter_threads = 1`; Triton ran in Docker with a 4 CPU limit. Table values are medians across 3 repeats. These results are evidence for this Arrow-native batch workload, not a universal claim that Iskander is faster for every model, hardware target, or deployment topology.
 
-| batch | Arrow items/s | Triton items/s | Arrow mean ms | Triton mean ms | Arrow p95 ms | Triton p95 ms |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 4,177 | 9,681 | 1.826 | 0.761 | 5.827 | 1.106 |
-| 8 | 50,524 | 67,192 | 1.190 | 0.805 | 1.701 | 1.088 |
-| 16 | 99,035 | 103,581 | 1.213 | 1.094 | 1.768 | 1.516 |
-| 32 | 201,769 | 110,409 | 1.193 | 2.151 | 1.728 | 3.715 |
-| 64 | 408,264 | 144,723 | 1.198 | 3.316 | 1.639 | 5.499 |
-| 128 | 734,733 | 150,197 | 1.365 | 6.343 | 1.586 | 9.726 |
+| batch | Arrow items/s | Triton items/s | MLServer items/s | Arrow mean ms | Triton mean ms | MLServer mean ms | Arrow p95 ms | Triton p95 ms | MLServer p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9,074 | 6,566 | 6,774 | 0.414 | 0.566 | 0.560 | 0.559 | 0.695 | 0.654 |
+| 8 | 74,309 | 44,253 | 27,881 | 0.407 | 0.643 | 1.104 | 0.521 | 0.777 | 1.196 |
+| 16 | 143,293 | 71,404 | 37,626 | 0.424 | 0.803 | 1.631 | 0.533 | 1.086 | 1.781 |
+| 32 | 255,235 | 81,657 | 45,238 | 0.480 | 1.441 | 2.737 | 0.554 | 2.624 | 2.944 |
+| 64 | 436,083 | 110,742 | 48,645 | 0.569 | 2.109 | 5.102 | 0.654 | 3.525 | 5.283 |
+| 128 | 557,397 | 123,565 | 50,049 | 0.899 | 3.692 | 9.931 | 1.073 | 6.318 | 10.265 |
 
 Interpretation:
 
-- Triton is better for very small batches in this run.
-- Around batch 16 the systems are close.
-- At batch 32 and above, Arrow Flight is substantially faster in this setup because the Arrow-native path keeps the client/server payload representation columnar and avoids the Triton gRPC tensor marshalling overhead seen in this benchmark.
+- Arrow Flight was fastest across this local three-way run, including batch size 1.
+- Triton remained the stronger protobuf/gRPC baseline and was consistently faster than MLServer for this ONNX workload.
+- MLServer used a custom Python runtime backed by `onnxruntime`, so its numbers include MLServer gRPC/V2 handling plus Python runtime overhead.
+- As batch size grows, Arrow Flight's columnar payload path scales better than the protobuf tensor paths in this setup.
 - `batches-per-stream > 1` currently sends multiple Arrow batches over one Flight stream, but each batch is still one backend inference call. Stream coalescing is planned to turn multiple stream batches into one larger ONNX Runtime call.
 
 The latest local `complex-io` benchmark used:

@@ -21,15 +21,19 @@ WORKLOADS: dict[str, dict[str, str]] = {
         "model_path": "benchmarks/onnx-serving/models/dynamic-mlp.onnx",
         "arrow_model_name": "dynamic-mlp",
         "triton_model_name": "dynamic_mlp",
+        "mlserver_model_name": "dynamic-mlp",
         "arrow_script": "bench_arrow_flight",
         "triton_script": "bench_triton_grpc",
+        "mlserver_script": "bench_mlserver_grpc",
     },
     "complex-io": {
         "model_path": "benchmarks/onnx-serving/models/complex-io.onnx",
         "arrow_model_name": "complex-io",
         "triton_model_name": "complex_io",
+        "mlserver_model_name": "complex-io",
         "arrow_script": "bench_arrow_complex_io",
         "triton_script": "bench_triton_complex_io",
+        "mlserver_script": "bench_mlserver_complex_io",
     },
 }
 
@@ -67,7 +71,7 @@ def parse_csv_ints(value: str) -> list[int]:
 
 def target_names(value: str) -> list[str]:
     targets = [item.strip() for item in value.split(",") if item.strip()]
-    valid = {"arrow-flight", "triton-grpc"}
+    valid = {"arrow-flight", "triton-grpc", "mlserver-grpc"}
     unknown = sorted(set(targets) - valid)
     if unknown:
         raise argparse.ArgumentTypeError(f"unknown target(s): {', '.join(unknown)}")
@@ -106,6 +110,10 @@ def run_target(
         module = load_script(workload["triton_script"])
         endpoint = args.triton_endpoint
         model_name = args.triton_model_name or workload["triton_model_name"]
+    elif target == "mlserver-grpc":
+        module = load_script(workload["mlserver_script"])
+        endpoint = args.mlserver_endpoint
+        model_name = args.mlserver_model_name or workload["mlserver_model_name"]
     else:
         raise ValueError(f"unsupported target: {target}")
 
@@ -193,8 +201,10 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--arrow-endpoint", default="grpc://127.0.0.1:50051")
     parser.add_argument("--triton-endpoint", default="127.0.0.1:8001")
+    parser.add_argument("--mlserver-endpoint", default="127.0.0.1:8081")
     parser.add_argument("--arrow-model-name")
     parser.add_argument("--triton-model-name")
+    parser.add_argument("--mlserver-model-name")
     parser.add_argument("--model-path")
     parser.add_argument("--output-dir", default="benchmarks/onnx-serving/results/matrix")
     parser.add_argument("--input-mode", choices=["zeros", "random", "ramp"], default="zeros")

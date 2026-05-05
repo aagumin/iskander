@@ -17,8 +17,10 @@ spec:
               set -eux
               uv run benchmarks/onnx-serving/scripts/run_profiles.py \
                 --profile local-all \
+                --targets arrow-flight,triton-grpc,mlserver-grpc \
                 --arrow-endpoint grpc://iskander.onnx-serving-bench.svc.cluster.local:50051 \
                 --triton-endpoint triton.onnx-serving-bench.svc.cluster.local:8001 \
+                --mlserver-endpoint mlserver.onnx-serving-bench.svc.cluster.local:8081 \
                 --model-path /workspace/models/benchmarks/dynamic-mlp.onnx \
                 --requests 500 --warmup 50 --repeats 1 \
                 --output-dir /results

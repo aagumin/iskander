@@ -1,0 +1,7 @@
+{
+  "name": "complex-io",
+  "implementation": "runtime.OnnxRuntime",
+  "parameters": {
+    "uri": "model.onnx"
+  }
+}

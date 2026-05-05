@@ -36,7 +36,7 @@ def test_local_all_profile_expands_expected_matrix() -> None:
     assert len(cases) == 20
 
 
-def test_compare_rows_adds_triton_speedup_for_matching_pair() -> None:
+def test_compare_rows_adds_server_speedups_for_matching_pair() -> None:
     compare_results = load_script("compare_results")
     rows = [
         {
@@ -51,6 +51,12 @@ def test_compare_rows_adds_triton_speedup_for_matching_pair() -> None:
             "concurrency": 8,
             "summary": {"request_rps": 2500.0, "mean_ms": 1.0, "p95_ms": 1.5},
         },
+        {
+            "target": "mlserver-grpc",
+            "batch_size": 16,
+            "concurrency": 8,
+            "summary": {"request_rps": 1500.0, "mean_ms": 1.25, "p95_ms": 2.0},
+        },
     ]
 
     comparisons = compare_results.paired_comparisons(rows)
@@ -59,10 +65,19 @@ def test_compare_rows_adds_triton_speedup_for_matching_pair() -> None:
         {
             "batch_size": 16,
             "concurrency": 8,
-            "triton_rps_vs_arrow": 2.5,
-            "triton_mean_latency_vs_arrow": 2.0,
-            "triton_p95_latency_vs_arrow": 2.0,
-        }
+            "target": "mlserver-grpc",
+            "rps_vs_arrow": 1.5,
+            "mean_latency_vs_arrow": 1.6,
+            "p95_latency_vs_arrow": 1.5,
+        },
+        {
+            "batch_size": 16,
+            "concurrency": 8,
+            "target": "triton-grpc",
+            "rps_vs_arrow": 2.5,
+            "mean_latency_vs_arrow": 2.0,
+            "p95_latency_vs_arrow": 2.0,
+        },
     ]
 
 
@@ -92,9 +107,11 @@ def test_run_target_passes_seed_and_input_mode(monkeypatch: pytest.MonkeyPatch) 
         argparse.Namespace(
             arrow_endpoint="grpc://127.0.0.1:50051",
             triton_endpoint="127.0.0.1:8001",
+            mlserver_endpoint="127.0.0.1:8081",
             workload="dynamic-mlp",
             arrow_model_name=None,
             triton_model_name=None,
+            mlserver_model_name=None,
             model_path=None,
             requests=10,
             warmup=2,
@@ -108,6 +125,16 @@ def test_run_target_passes_seed_and_input_mode(monkeypatch: pytest.MonkeyPatch) 
     assert result["profile"] == "smoke"
     assert result["repeat"] == 1
     assert captured == {"input_mode": "random", "seed": 1234}
+
+
+def test_target_names_accepts_mlserver() -> None:
+    run_profiles = load_script("run_profiles")
+
+    assert run_profiles.target_names("arrow-flight,triton-grpc,mlserver-grpc") == [
+        "arrow-flight",
+        "triton-grpc",
+        "mlserver-grpc",
+    ]
 
 
 def test_complex_io_workload_selects_complex_benchmark_scripts(
@@ -137,8 +164,10 @@ def test_complex_io_workload_selects_complex_benchmark_scripts(
         workload="complex-io",
         arrow_endpoint="grpc://127.0.0.1:50051",
         triton_endpoint="127.0.0.1:8001",
+        mlserver_endpoint="127.0.0.1:8081",
         arrow_model_name=None,
         triton_model_name=None,
+        mlserver_model_name=None,
         model_path=None,
         requests=10,
         warmup=2,
@@ -150,10 +179,16 @@ def test_complex_io_workload_selects_complex_benchmark_scripts(
 
     arrow = run_profiles.run_target("arrow-flight", 16, 4, 1, args)
     triton = run_profiles.run_target("triton-grpc", 16, 4, 1, args)
+    mlserver = run_profiles.run_target("mlserver-grpc", 16, 4, 1, args)
 
-    assert loaded_scripts == ["bench_arrow_complex_io", "bench_triton_complex_io"]
+    assert loaded_scripts == [
+        "bench_arrow_complex_io",
+        "bench_triton_complex_io",
+        "bench_mlserver_complex_io",
+    ]
     assert arrow["model_name"] == "complex-io"
     assert triton["model_name"] == "complex_io"
+    assert mlserver["model_name"] == "complex-io"
     assert arrow["model_path"] == "benchmarks/onnx-serving/models/complex-io.onnx"
 
 
