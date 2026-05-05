@@ -1,6 +1,8 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, path::Path};
 
-use iskander_backends::MockBackend;
+#[cfg(feature = "onnx")]
+use std::sync::Arc;
+
 #[cfg(feature = "onnx")]
 use iskander_backends::{OnnxBackend, OnnxBackendOptions, OnnxOptimizationLevel};
 use iskander_core::{AppConfig, BackendKind, BackendRegistry, InferenceError};
@@ -117,6 +119,7 @@ shape = [10]
 }
 
 pub fn build_registry(config: &AppConfig) -> Result<BackendRegistry, InferenceError> {
+    #[cfg_attr(not(feature = "onnx"), allow(unused_mut))]
     let mut registry = BackendRegistry::new();
     for model in &config.models {
         let kind = model
@@ -124,7 +127,6 @@ pub fn build_registry(config: &AppConfig) -> Result<BackendRegistry, InferenceEr
             .parse::<BackendKind>()
             .map_err(InferenceError::UnsupportedBackend)?;
         match kind {
-            BackendKind::Mock => registry.register(Arc::new(MockBackend::new(&model.name))),
             BackendKind::Onnx => {
                 #[cfg(feature = "onnx")]
                 {
@@ -145,7 +147,8 @@ pub fn build_registry(config: &AppConfig) -> Result<BackendRegistry, InferenceEr
                     }
                     options.fixed_sequence_length = model.fixed_sequence_length;
                     options.schema_override = load_model_arrow_schema(model)?;
-                    registry.register(Arc::new(OnnxBackend::from_options(&model.name, options)?));
+                    registry
+                        .register(Arc::new(OnnxBackend::from_options(&model.name, options)?))?;
                 }
                 #[cfg(not(feature = "onnx"))]
                 {

@@ -10,16 +10,12 @@ max_string_bytes = 16777216
 max_nested_depth = 8
 request_timeout_ms = 30000
 
-[[models]]
-name = "mock-embeddings"
-backend = "mock"
-path = ""
-
 # ONNX Runtime example:
 # [[models]]
 # name = "onnx-scoring"
 # backend = "onnx"
 # path = "models/scoring.onnx"
+# schema_path = "models/scoring.arrow.toml"
 # execution_providers = ["cpu"]
 # intra_threads = 4
 # inter_threads = 1

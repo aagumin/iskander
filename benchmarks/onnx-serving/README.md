@@ -336,24 +336,26 @@ Recent local `complex-io` run:
 uv run benchmarks/onnx-serving/scripts/run_profiles.py \
   --workload complex-io \
   --batch-sizes 1,8,16,32,64,128 \
-  --concurrencies 8 \
-  --requests 1000 --warmup 100 --repeats 1 \
+  --concurrencies 4 \
+  --requests 1000 --warmup 100 --repeats 3 \
   --input-mode random --seed 42
 ```
 
-| batch | Arrow items/s | Triton items/s | Arrow mean ms | Triton mean ms | Arrow p95 ms | Triton p95 ms |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 4,416 | 8,629 | 1.726 | 0.820 | 2.504 | 1.262 |
-| 8 | 33,733 | 60,055 | 1.819 | 0.834 | 2.578 | 1.301 |
-| 16 | 61,354 | 98,125 | 2.013 | 0.811 | 2.795 | 1.187 |
-| 32 | 122,327 | 188,867 | 2.023 | 0.867 | 2.763 | 1.182 |
-| 64 | 229,764 | 298,499 | 2.154 | 1.283 | 3.055 | 1.846 |
-| 128 | 446,076 | 365,174 | 2.217 | 2.376 | 3.078 | 3.731 |
+Run result: `54` benchmark runs, `0` errors. Full result: [RESULT_COMPLEX.md](RESULT_COMPLEX.md).
+
+| batch | Arrow items/s | Triton items/s | MLServer items/s | Arrow mean ms | Triton mean ms | MLServer mean ms | Arrow p95 ms | Triton p95 ms | MLServer p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6,552 | 6,386 | 5,846 | 0.581 | 0.572 | 0.643 | 0.799 | 0.692 | 0.730 |
+| 8 | 51,606 | 48,713 | 39,150 | 0.594 | 0.582 | 0.768 | 0.822 | 0.727 | 0.847 |
+| 16 | 97,063 | 86,733 | 67,112 | 0.633 | 0.625 | 0.895 | 0.868 | 0.768 | 0.973 |
+| 32 | 189,253 | 156,265 | 107,361 | 0.650 | 0.686 | 1.131 | 0.873 | 0.843 | 1.233 |
+| 64 | 370,070 | 248,050 | 147,371 | 0.667 | 0.889 | 1.669 | 0.889 | 1.144 | 1.792 |
+| 128 | 707,236 | 330,007 | 178,116 | 0.700 | 1.397 | 2.782 | 0.915 | 1.831 | 2.932 |
 
 Interpretation:
 
 - `dynamic-mlp`: Triton is better for very small batches, near parity at batch 16, and Arrow Flight is faster from batch 32 upward in this local run.
-- `complex-io`: Triton is faster through batch 64, while Arrow Flight wins at batch 128. This workload stresses multiple input columns, mixed `float32`/`int64` conversion, a flattened rank-3 Arrow tensor column, and multiple outputs.
+- `complex-io`: Arrow Flight has the highest request throughput at every batch size. Triton has slightly lower mean/p95 latency at very small batches, while Arrow Flight clearly wins latency from batch 32 upward.
 - These are workload-specific local results. Re-run in your deployment topology before making capacity decisions.
 
 ## Server Profiling
@@ -363,12 +365,13 @@ Iskander can write per-request server-side profile events as JSONL:
 ```bash
 cargo run --release -p iskander-server --features onnx -- \
   --config benchmarks/onnx-serving/iskander-config.toml \
-  --profile-jsonl benchmarks/onnx-serving/results/server-profile.jsonl
+  --profile-jsonl benchmarks/onnx-serving/results/server-profile.jsonl \
+  --profile-flush-every 100
 ```
 
 Each event includes `model_name`, `backend_name`, `batch_rows`, `batch_columns`,
 `estimated_batch_bytes`, `validation_duration_ms`, `validation_duration_us`,
-`inference_duration_ms`, and `inference_duration_us`.
+`inference_duration_ms`, `inference_duration_us`, `outcome`, and failure `error_kind`.
 This profiler adds file I/O on the request path, so use it to locate bottlenecks and then turn it off for clean throughput numbers.
 
 Summarize the profile:

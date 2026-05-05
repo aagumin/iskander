@@ -7,8 +7,7 @@ rust-version.workspace = true
 default-run = "iskander-server"
 
 [features]
-default = ["mock"]
-mock = ["iskander-backends/mock"]
+default = []
 onnx = ["iskander-backends/onnx"]
 safetensors = ["iskander-backends/safetensors"]
 torch-worker = ["iskander-backends/torch-worker"]
@@ -34,3 +33,6 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "iskander-server"
 path = "src/main.rs"
+
+[dev-dependencies]
+async-trait.workspace = true

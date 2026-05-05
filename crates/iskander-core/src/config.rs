@@ -56,19 +56,7 @@ impl Default for AppConfig {
         Self {
             server: ServerConfig::default(),
             security: SecurityLimits::default(),
-            models: vec![ModelConfig {
-                name: "mock-embeddings".to_string(),
-                backend: "mock".to_string(),
-                path: String::new(),
-                schema_path: None,
-                execution_providers: Vec::new(),
-                intra_threads: None,
-                inter_threads: None,
-                optimization_level: None,
-                parallel_execution: None,
-                memory_pattern: None,
-                fixed_sequence_length: None,
-            }],
+            models: Vec::new(),
         }
     }
 }

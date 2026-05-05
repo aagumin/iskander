@@ -22,6 +22,8 @@ shape = [10]
 
 The server loads the manifest through `schema_path` or discovers `<model>.arrow.toml` next to the ONNX file. This manifest is the Arrow-facing API contract. It may be narrower or more stable than raw ONNX metadata, especially for dynamic dimensions that must become fixed-size Arrow list widths.
 
+Arrow schema generation is fallible. Tensor shapes used for Arrow `fixed_size_list` columns must contain positive fixed dimensions. Dynamic dimensions such as `-1` and invalid widths such as `0` are rejected unless the ONNX loader can replace a dynamic non-batch axis with `fixed_sequence_length`. The server no longer silently creates `fixed_size_list[0]` for invalid shapes.
+
 The validator checks required columns, unknown columns, Arrow dtype compatibility, fixed-size list dimensions, row count, estimated bytes, column count, nested depth, and string/binary byte limits.
 
 Current dtype mapping:

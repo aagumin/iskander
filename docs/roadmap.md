@@ -4,8 +4,8 @@
 
 - Arrow Flight DoExchange skeleton.
 - Schema validation and security limits.
-- Mock backend.
-- Scheduler timeout boundary.
+- ONNX Runtime backend.
+- Scheduler wait timeout and cooperative ONNX Runtime cancellation.
 - Typed errors.
 - README, docs, examples, and tests.
 

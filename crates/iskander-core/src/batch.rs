@@ -5,6 +5,7 @@ pub struct InferenceRequest {
     pub model_name: String,
     pub batch: RecordBatch,
     pub request_id: Option<String>,
+    pub scheduler_wait_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug)]

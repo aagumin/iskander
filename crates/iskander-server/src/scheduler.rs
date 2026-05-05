@@ -6,8 +6,8 @@ use std::{
 
 use iskander_core::{
     estimate_record_batch_bytes, BackendRegistry, CompiledSchemaValidator, InferenceError,
-    InferenceMetric, InferenceRequest, InferenceResponse, MetricsSink, ModelSchema,
-    NoopMetricsSink, SecurityLimits,
+    InferenceMetric, InferenceMetricErrorKind, InferenceOutcome, InferenceRequest,
+    InferenceResponse, MetricsSink, ModelSchema, NoopMetricsSink, SecurityLimits,
 };
 use tokio::time::timeout;
 use tracing::{info_span, Instrument};
@@ -44,15 +44,32 @@ impl BatchScheduler {
 
     pub async fn infer(
         &self,
-        request: InferenceRequest,
+        mut request: InferenceRequest,
     ) -> Result<InferenceResponse, InferenceError> {
         let model_name = request.model_name.clone();
         let request_id = request.request_id.clone();
-        let backend = self.backend_registry.get(&model_name)?;
-        let backend_name = backend.name().to_string();
         let batch_rows = request.batch.num_rows();
         let batch_columns = request.batch.num_columns();
         let estimated_batch_bytes = estimate_record_batch_bytes(&request.batch);
+        let backend = match self.backend_registry.get(&model_name) {
+            Ok(backend) => backend,
+            Err(error) => {
+                self.record_metric(MetricParts {
+                    request_id,
+                    model_name,
+                    backend_name: String::new(),
+                    batch_rows,
+                    batch_columns,
+                    estimated_batch_bytes,
+                    validation_elapsed: Duration::ZERO,
+                    inference_elapsed: Duration::ZERO,
+                    outcome: InferenceOutcome::Failure,
+                    error_kind: Some(metric_error_kind(&error)),
+                });
+                return Err(error);
+            }
+        };
+        let backend_name = backend.name().to_string();
 
         let span = info_span!(
             "inference_request",
@@ -67,12 +84,25 @@ impl BatchScheduler {
         async move {
             let validation_started = Instant::now();
             let validator = self.validator_for(&model_name, backend.schema().clone())?;
-            validator.validate(&request.batch)?;
+            if let Err(error) = validator.validate(&request.batch) {
+                self.record_metric(MetricParts {
+                    request_id,
+                    model_name,
+                    backend_name,
+                    batch_rows,
+                    batch_columns,
+                    estimated_batch_bytes,
+                    validation_elapsed: validation_started.elapsed(),
+                    inference_elapsed: Duration::ZERO,
+                    outcome: InferenceOutcome::Failure,
+                    error_kind: Some(metric_error_kind(&error)),
+                });
+                return Err(error);
+            }
             let validation_elapsed = validation_started.elapsed();
-            let validation_duration_ms = validation_elapsed.as_millis() as u64;
-            let validation_duration_us = validation_elapsed.as_micros() as u64;
 
             let inference_started = Instant::now();
+            request.scheduler_wait_timeout_ms = Some(self.limits.request_timeout_ms);
             let result = timeout(
                 Duration::from_millis(self.limits.request_timeout_ms),
                 backend.infer(request),
@@ -80,28 +110,58 @@ impl BatchScheduler {
             .await
             .map_err(|_| {
                 InferenceError::Limit(format!(
-                    "request_timeout_ms exceeded: {}",
+                    "scheduler_wait_timeout_ms exceeded: {}",
                     self.limits.request_timeout_ms
                 ))
-            })??;
-            let inference_elapsed = inference_started.elapsed();
-            let inference_duration_ms = inference_elapsed.as_millis() as u64;
-            let inference_duration_us = inference_elapsed.as_micros() as u64;
-
-            self.metrics.record_inference(InferenceMetric {
-                request_id,
-                model_name,
-                backend_name,
-                batch_rows,
-                batch_columns,
-                estimated_batch_bytes,
-                validation_duration_ms,
-                validation_duration_us,
-                inference_duration_ms,
-                inference_duration_us,
             });
-
-            Ok(result)
+            let inference_elapsed = inference_started.elapsed();
+            match result {
+                Ok(Ok(response)) => {
+                    self.record_metric(MetricParts {
+                        request_id,
+                        model_name,
+                        backend_name,
+                        batch_rows,
+                        batch_columns,
+                        estimated_batch_bytes,
+                        validation_elapsed,
+                        inference_elapsed,
+                        outcome: InferenceOutcome::Success,
+                        error_kind: None,
+                    });
+                    Ok(response)
+                }
+                Ok(Err(error)) => {
+                    self.record_metric(MetricParts {
+                        request_id,
+                        model_name,
+                        backend_name,
+                        batch_rows,
+                        batch_columns,
+                        estimated_batch_bytes,
+                        validation_elapsed,
+                        inference_elapsed,
+                        outcome: InferenceOutcome::Failure,
+                        error_kind: Some(metric_error_kind(&error)),
+                    });
+                    Err(error)
+                }
+                Err(error) => {
+                    self.record_metric(MetricParts {
+                        request_id,
+                        model_name,
+                        backend_name,
+                        batch_rows,
+                        batch_columns,
+                        estimated_batch_bytes,
+                        validation_elapsed,
+                        inference_elapsed,
+                        outcome: InferenceOutcome::Failure,
+                        error_kind: Some(InferenceMetricErrorKind::Timeout),
+                    });
+                    Err(error)
+                }
+            }
         }
         .instrument(span)
         .await
@@ -135,5 +195,49 @@ impl BatchScheduler {
             .entry(model_name.to_string())
             .or_insert_with(|| Arc::clone(&validator))
             .clone())
+    }
+
+    fn record_metric(&self, parts: MetricParts) {
+        self.metrics.record_inference(InferenceMetric {
+            request_id: parts.request_id,
+            model_name: parts.model_name,
+            backend_name: parts.backend_name,
+            batch_rows: parts.batch_rows,
+            batch_columns: parts.batch_columns,
+            estimated_batch_bytes: parts.estimated_batch_bytes,
+            validation_duration_ms: parts.validation_elapsed.as_millis() as u64,
+            validation_duration_us: parts.validation_elapsed.as_micros() as u64,
+            inference_duration_ms: parts.inference_elapsed.as_millis() as u64,
+            inference_duration_us: parts.inference_elapsed.as_micros() as u64,
+            outcome: parts.outcome,
+            error_kind: parts.error_kind,
+        });
+    }
+}
+
+struct MetricParts {
+    request_id: Option<String>,
+    model_name: String,
+    backend_name: String,
+    batch_rows: usize,
+    batch_columns: usize,
+    estimated_batch_bytes: usize,
+    validation_elapsed: Duration,
+    inference_elapsed: Duration,
+    outcome: InferenceOutcome,
+    error_kind: Option<InferenceMetricErrorKind>,
+}
+
+fn metric_error_kind(error: &InferenceError) -> InferenceMetricErrorKind {
+    match error {
+        InferenceError::Schema(_) => InferenceMetricErrorKind::Schema,
+        InferenceError::Limit(message) if message.contains("scheduler_wait_timeout_ms") => {
+            InferenceMetricErrorKind::Timeout
+        }
+        InferenceError::Limit(_) => InferenceMetricErrorKind::Limit,
+        InferenceError::Backend(_) => InferenceMetricErrorKind::Backend,
+        InferenceError::ModelNotFound(_) => InferenceMetricErrorKind::ModelNotFound,
+        InferenceError::UnsupportedBackend(_) => InferenceMetricErrorKind::UnsupportedBackend,
+        InferenceError::Internal(_) => InferenceMetricErrorKind::Internal,
     }
 }

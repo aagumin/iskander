@@ -154,7 +154,10 @@ async fn process_exchange(
             .as_ref()
             .and_then(model_name_from_descriptor)
         {
-            set_model_name_if_empty(&model_name, decoded_model_name);
+            if let Err(status) = set_or_check_model_name(&model_name, decoded_model_name) {
+                let _ = tx.send(Err(FlightError::from(status))).await;
+                return;
+            }
         }
 
         let batch = match decoded.payload {
@@ -162,13 +165,20 @@ async fn process_exchange(
             DecodedPayload::Schema(_) | DecodedPayload::None => continue,
         };
 
-        let Some(model_name) = current_model_name(&model_name) else {
-            let _ = tx
-                .send(Err(FlightError::from(Status::invalid_argument(
-                    "FlightDescriptor path must include model name",
-                ))))
-                .await;
-            return;
+        let model_name = match current_model_name(&model_name) {
+            Ok(Some(model_name)) => model_name,
+            Ok(None) => {
+                let _ = tx
+                    .send(Err(FlightError::from(Status::invalid_argument(
+                        "FlightDescriptor path must include model name",
+                    ))))
+                    .await;
+                return;
+            }
+            Err(status) => {
+                let _ = tx.send(Err(FlightError::from(status))).await;
+                return;
+            }
         };
 
         let response = match scheduler
@@ -176,6 +186,7 @@ async fn process_exchange(
                 model_name,
                 batch,
                 request_id: None,
+                scheduler_wait_timeout_ms: None,
             })
             .await
         {
@@ -219,7 +230,9 @@ where
                     .as_ref()
                     .and_then(model_name_from_descriptor)
                 {
-                    set_model_name_if_empty(&model_name, name);
+                    if let Err(status) = set_or_check_model_name(&model_name, name) {
+                        return Some((Err(FlightError::from(status)), (input, model_name)));
+                    }
                 }
 
                 if is_descriptor_only_message(&flight_data) {
@@ -239,20 +252,30 @@ fn is_descriptor_only_message(flight_data: &FlightData) -> bool {
         && flight_data.app_metadata.is_empty()
 }
 
-fn set_model_name_if_empty(model_name: &Mutex<Option<String>>, value: String) {
+fn set_or_check_model_name(
+    model_name: &Mutex<Option<String>>,
+    value: String,
+) -> Result<(), Status> {
     let mut guard = model_name
         .lock()
-        .expect("model name mutex should not be poisoned");
-    if guard.is_none() {
-        *guard = Some(value);
+        .map_err(|_| Status::internal("model name lock is poisoned"))?;
+    match guard.as_ref() {
+        Some(existing) if existing != &value => Err(Status::invalid_argument(format!(
+            "model descriptor changed within DoExchange stream: {existing} -> {value}"
+        ))),
+        Some(_) => Ok(()),
+        None => {
+            *guard = Some(value);
+            Ok(())
+        }
     }
 }
 
-fn current_model_name(model_name: &Mutex<Option<String>>) -> Option<String> {
-    model_name
+fn current_model_name(model_name: &Mutex<Option<String>>) -> Result<Option<String>, Status> {
+    Ok(model_name
         .lock()
-        .expect("model name mutex should not be poisoned")
-        .clone()
+        .map_err(|_| Status::internal("model name lock is poisoned"))?
+        .clone())
 }
 
 fn arrow_schema_for_descriptor(
@@ -266,8 +289,12 @@ fn arrow_schema_for_descriptor(
         .map_err(status_from_error)?;
 
     match descriptor.path.get(1).map(String::as_str) {
-        Some("input") | Some("inputs") => Ok(model_schema.input_arrow_schema()),
-        Some("output") | Some("outputs") | None => Ok(model_schema.output_arrow_schema()),
+        Some("input") | Some("inputs") => {
+            model_schema.input_arrow_schema().map_err(status_from_error)
+        }
+        Some("output") | Some("outputs") | None => model_schema
+            .output_arrow_schema()
+            .map_err(status_from_error),
         Some(other) => Err(Status::invalid_argument(format!(
             "schema selector must be input or output, got {other}"
         ))),

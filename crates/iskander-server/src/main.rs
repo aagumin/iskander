@@ -17,6 +17,8 @@ struct Args {
     config: Option<String>,
     #[arg(long, env = "ISKANDER_PROFILE_JSONL")]
     profile_jsonl: Option<PathBuf>,
+    #[arg(long, env = "ISKANDER_PROFILE_FLUSH_EVERY", default_value_t = 1)]
+    profile_flush_every: usize,
 }
 
 #[tokio::main]
@@ -33,8 +35,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = Arc::new(build_registry(&config)?);
     let metrics = match &args.profile_jsonl {
         Some(path) => {
-            info!(path = %path.display(), "writing inference profile events");
-            Arc::new(JsonlMetricsSink::new(path)?) as Arc<dyn iskander_core::MetricsSink>
+            info!(
+                path = %path.display(),
+                flush_every = args.profile_flush_every,
+                "writing inference profile events"
+            );
+            Arc::new(JsonlMetricsSink::with_flush_every(
+                path,
+                args.profile_flush_every,
+            )?) as Arc<dyn iskander_core::MetricsSink>
         }
         None => Arc::new(NoopMetricsSink) as Arc<dyn iskander_core::MetricsSink>,
     };

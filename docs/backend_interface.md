@@ -20,6 +20,8 @@ Errors are typed as schema, limit, backend, model-not-found, unsupported-backend
 
 The ONNX backend uses `ort 2.0.0-rc.12` and is the first real in-process runtime backend. It loads an ONNX Runtime session, exposes model IO schema from `Session::inputs()` and `Session::outputs()` when no manifest is present, converts Arrow columns to ONNX tensors, runs inference, and converts ONNX outputs back to Arrow.
 
+The ORT call itself is synchronous native work, so the backend runs it inside `tokio::task::spawn_blocking` instead of occupying a Tokio worker thread. The session handle is shared as `Arc<Mutex<Session>>`, which serializes calls per loaded model session in the MVP. The scheduler still applies an async wait timeout; for ONNX, that same timeout is also passed into an ORT `RunOptions` timer which calls `RunOptions::terminate()`. ORT termination is cooperative: it asks ONNX Runtime to stop graph execution, but it is not a hard process kill and should not be treated as sandboxing.
+
 When a model manifest is present, the ONNX backend uses it as the Arrow-facing contract and compiles an `OnnxExecutionPlan` at load time:
 
 - input names and preferred Arrow column indexes;
@@ -49,6 +51,7 @@ Current ONNX backend scope:
 - Preallocated `Float32` output tensors for known output shapes using ONNX Runtime `IoBinding`; final Arrow output materialization still copies from ORT output data.
 - Execution providers configured by model config, currently `cpu`, `cuda`, `tensorrt`, `coreml`, `openvino`, and `xnnpack`.
 - ORT session controls for intra/inter threads, graph optimization level, parallel execution, and memory pattern.
+- Scheduler wait timeout plus cooperative ORT `RunOptions::terminate()` for long-running calls.
 - Arrow Flight `get_schema` support for input/output contract discovery.
 
 Expanded dtype and tensor-rank support should be added incrementally with tests.

@@ -43,7 +43,6 @@ Client
   -> Schema Validator / Security Limits
   -> Batch Scheduler
   -> Backend Registry
-       -> Mock Backend
        -> ONNX Backend
        -> SafeTensors Artifact Loader
        -> Torch Worker Backend
@@ -54,7 +53,8 @@ Client
 
 ```bash
 cargo test --workspace
-cargo run -p iskander-server -- --config config.example.toml
+uv run benchmarks/onnx-serving/scripts/prepare_dynamic_mlp.py
+cargo run -p iskander-server --features onnx -- --config benchmarks/onnx-serving/iskander-config.toml
 ```
 
 Default server address:
@@ -63,7 +63,7 @@ Default server address:
 127.0.0.1:50051
 ```
 
-The default config registers `mock-embeddings`.
+`config.example.toml` contains server/security defaults and a commented ONNX model stanza. The server does not register a default model; production-oriented runs should configure an explicit runtime backend and model artifact.
 
 ONNX models can declare their Arrow contract with a sidecar manifest:
 
@@ -118,7 +118,7 @@ See [docs/examples/huggingface_granite_embedding_onnx.md](docs/examples/huggingf
 
 ## Example Schemas
 
-Mock input:
+Tabular scoring input:
 
 ```text
 id: utf8
@@ -126,12 +126,11 @@ feature_1: float32
 feature_2: float32
 ```
 
-Mock output:
+Tabular scoring output:
 
 ```text
 id: utf8
 score: float32
-embedding: fixed_size_list<float32>[8]
 ```
 
 ## Use Cases
@@ -184,7 +183,6 @@ Support genomics, manufacturing sensors, energy grids, finance time series, clim
 
 | Backend | Status | Notes |
 | --- | --- | --- |
-| `mock` | Implemented | Deterministic scores and fixed-size embeddings. |
 | `onnx` | Implemented / feature-gated | Uses `ort 2.0.0-rc.12`; supports Float32/Int64 inputs with borrowed Arrow-buffer fast paths for compatible non-null layouts. |
 | `safetensors` | Artifact loader | Metadata and tensor inventory; not a compute runtime. |
 | `torch-worker` | Stub | External Python/C++ worker over IPC/gRPC/Arrow IPC planned. |
@@ -192,7 +190,7 @@ Support genomics, manufacturing sensors, energy grids, finance time series, clim
 
 ## Security Model
 
-The MVP enforces row, byte, column, nested-depth, string/binary, and timeout limits before backend execution. Planned work includes auth, TLS/mTLS, quotas, model-level permissions, malformed payload hardening, and better OOM protection.
+The MVP enforces row, byte, column, nested-depth, string/binary, and scheduler wait timeout limits before or around backend execution. ONNX execution runs on Tokio's blocking pool and also receives an ORT `RunOptions::terminate()` timer. The scheduler timeout releases the async request path; ORT termination is cooperative and takes effect when ONNX Runtime observes the terminate flag. Planned work includes auth, TLS/mTLS, quotas, model-level permissions, malformed payload hardening, and better OOM protection.
 
 ## Roadmap
 
@@ -215,7 +213,7 @@ uv run benchmarks/onnx-serving/scripts/compare_results.py \
 
 Server-side profiling is available with `--profile-jsonl`; see [docs/profiling.md](docs/profiling.md). Benchmark methodology and bias limits are documented in [benchmarks/onnx-serving/README.md](benchmarks/onnx-serving/README.md).
 
-The harness includes two workloads:
+The harness includes multiple workloads:
 
 - `dynamic-mlp`: one `float32[batch, 784]` input and one `float32[batch, 10]` output.
 - `complex-io`: four inputs across `float32` and `int64`, including a rank-3 tensor, and two `float32` outputs.
@@ -233,16 +231,35 @@ uv run benchmarks/onnx-serving/scripts/run_profiles.py \
   --input-mode random --seed 42
 ```
 
+Run result: `54` benchmark runs, `0` errors.
+
 Environment: MacBook Pro M4, localhost, same generated dynamic ONNX MLP, CPU execution, client concurrency `4`, deterministic random payloads, client-observed end-to-end latency. Iskander and MLServer used ONNX Runtime with `intra_threads = 4` / `inter_threads = 1`; Triton ran in Docker with a 4 CPU limit. Table values are medians across 3 repeats. These results are evidence for this Arrow-native batch workload, not a universal claim that Iskander is faster for every model, hardware target, or deployment topology.
 
 | batch | Arrow items/s | Triton items/s | MLServer items/s | Arrow mean ms | Triton mean ms | MLServer mean ms | Arrow p95 ms | Triton p95 ms | MLServer p95 ms |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 9,074 | 6,566 | 6,774 | 0.414 | 0.566 | 0.560 | 0.559 | 0.695 | 0.654 |
-| 8 | 74,309 | 44,253 | 27,881 | 0.407 | 0.643 | 1.104 | 0.521 | 0.777 | 1.196 |
-| 16 | 143,293 | 71,404 | 37,626 | 0.424 | 0.803 | 1.631 | 0.533 | 1.086 | 1.781 |
-| 32 | 255,235 | 81,657 | 45,238 | 0.480 | 1.441 | 2.737 | 0.554 | 2.624 | 2.944 |
-| 64 | 436,083 | 110,742 | 48,645 | 0.569 | 2.109 | 5.102 | 0.654 | 3.525 | 5.283 |
-| 128 | 557,397 | 123,565 | 50,049 | 0.899 | 3.692 | 9.931 | 1.073 | 6.318 | 10.265 |
+| 1 | 8,924 | 6,688 | 6,725 | 0.426 | 0.557 | 0.566 | 0.572 | 0.676 | 0.658 |
+| 8 | 71,729 | 44,211 | 28,096 | 0.424 | 0.642 | 1.095 | 0.557 | 0.772 | 1.207 |
+| 16 | 138,581 | 72,919 | 38,235 | 0.440 | 0.788 | 1.613 | 0.550 | 1.010 | 1.718 |
+| 32 | 247,032 | 83,063 | 45,693 | 0.499 | 1.415 | 2.709 | 0.578 | 2.826 | 2.852 |
+| 64 | 410,435 | 110,588 | 49,176 | 0.605 | 2.108 | 5.041 | 0.672 | 3.680 | 5.209 |
+| 128 | 529,519 | 130,709 | 50,137 | 0.949 | 3.517 | 9.914 | 1.441 | 5.705 | 10.240 |
+
+Paired ratios from the same run:
+
+| batch | target | target rps / Arrow | Arrow mean / target mean | Arrow p95 / target p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Triton gRPC | 0.745 | 0.763 | 0.847 |
+| 1 | MLServer gRPC | 0.759 | 0.758 | 0.870 |
+| 8 | Triton gRPC | 0.624 | 0.668 | 0.721 |
+| 8 | MLServer gRPC | 0.407 | 0.403 | 0.481 |
+| 16 | Triton gRPC | 0.533 | 0.566 | 0.544 |
+| 16 | MLServer gRPC | 0.275 | 0.273 | 0.322 |
+| 32 | Triton gRPC | 0.295 | 0.306 | 0.154 |
+| 32 | MLServer gRPC | 0.182 | 0.181 | 0.202 |
+| 64 | Triton gRPC | 0.273 | 0.290 | 0.177 |
+| 64 | MLServer gRPC | 0.119 | 0.119 | 0.127 |
+| 128 | Triton gRPC | 0.253 | 0.273 | 0.252 |
+| 128 | MLServer gRPC | 0.095 | 0.096 | 0.137 |
 
 Interpretation:
 
@@ -252,33 +269,39 @@ Interpretation:
 - As batch size grows, Arrow Flight's columnar payload path scales better than the protobuf tensor paths in this setup.
 - `batches-per-stream > 1` currently sends multiple Arrow batches over one Flight stream, but each batch is still one backend inference call. Stream coalescing is planned to turn multiple stream batches into one larger ONNX Runtime call.
 
+### Complex IO Benchmark Evidence
+
 The latest local `complex-io` benchmark used:
 
 ```bash
 uv run benchmarks/onnx-serving/scripts/run_profiles.py \
   --workload complex-io \
+  --targets arrow-flight,triton-grpc,mlserver-grpc \
   --batch-sizes 1,8,16,32,64,128 \
-  --concurrencies 8 \
-  --requests 1000 --warmup 100 --repeats 1 \
+  --concurrencies 4 \
+  --requests 1000 --warmup 100 --repeats 3 \
   --input-mode random --seed 42
 ```
 
-`complex-io` has four inputs (`float32[64]`, `int64[32]`, `int64[32]`, `float32[4,8]`) and two outputs (`float32[16]`, `float32[32]`).
+Run result: `54` benchmark runs, `0` errors. Full result: [benchmarks/onnx-serving/RESULT_COMPLEX.md](benchmarks/onnx-serving/RESULT_COMPLEX.md).
 
-| batch | Arrow items/s | Triton items/s | Arrow mean ms | Triton mean ms | Arrow p95 ms | Triton p95 ms |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 4,416 | 8,629 | 1.726 | 0.820 | 2.504 | 1.262 |
-| 8 | 33,733 | 60,055 | 1.819 | 0.834 | 2.578 | 1.301 |
-| 16 | 61,354 | 98,125 | 2.013 | 0.811 | 2.795 | 1.187 |
-| 32 | 122,327 | 188,867 | 2.023 | 0.867 | 2.763 | 1.182 |
-| 64 | 229,764 | 298,499 | 2.154 | 1.283 | 3.055 | 1.846 |
-| 128 | 446,076 | 365,174 | 2.217 | 2.376 | 3.078 | 3.731 |
+`complex-io` uses four inputs across `float32` and `int64`, including a rank-3 tensor, and two `float32` outputs. For Iskander, these tensors are represented as Arrow `fixed_size_list` columns.
+
+| batch | Arrow items/s | Triton items/s | MLServer items/s | Arrow mean ms | Triton mean ms | MLServer mean ms | Arrow p95 ms | Triton p95 ms | MLServer p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6,552 | 6,386 | 5,846 | 0.581 | 0.572 | 0.643 | 0.799 | 0.692 | 0.730 |
+| 8 | 51,606 | 48,713 | 39,150 | 0.594 | 0.582 | 0.768 | 0.822 | 0.727 | 0.847 |
+| 16 | 97,063 | 86,733 | 67,112 | 0.633 | 0.625 | 0.895 | 0.868 | 0.768 | 0.973 |
+| 32 | 189,253 | 156,265 | 107,361 | 0.650 | 0.686 | 1.131 | 0.873 | 0.843 | 1.233 |
+| 64 | 370,070 | 248,050 | 147,371 | 0.667 | 0.889 | 1.669 | 0.889 | 1.144 | 1.792 |
+| 128 | 707,236 | 330,007 | 178,116 | 0.700 | 1.397 | 2.782 | 0.915 | 1.831 | 2.932 |
 
 Interpretation:
 
-- Triton is faster for small and medium batches on this mixed-input workload.
-- Arrow Flight catches up as payload size grows and wins at batch 128 in this local run.
-- This benchmark is useful because it stresses multiple input columns, mixed `float32`/`int64` tensor conversion, and multiple outputs instead of the simpler single-input MLP path.
+- Arrow Flight had the highest request throughput at every batch size in this `complex-io` run.
+- Triton had slightly lower mean and p95 latency at very small batches (`1`, `8`, `16`), even when Arrow had higher request throughput.
+- Arrow Flight started winning latency clearly from batch `32` onward, and the advantage grew at batch `64` and `128`.
+- MLServer was consistently slower than both Iskander and Triton for this ONNX workload.
 
 ## Development
 
@@ -291,7 +314,6 @@ cargo test --workspace --all-features
 Feature flags live on `iskander-backends`:
 
 ```text
-mock
 onnx
 safetensors
 torch-worker

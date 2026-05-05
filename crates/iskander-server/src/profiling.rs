@@ -11,11 +11,16 @@ use serde::Serialize;
 use tracing::warn;
 
 pub struct JsonlMetricsSink {
-    writer: Mutex<BufWriter<File>>,
+    state: Mutex<WriterState>,
+    flush_every: usize,
 }
 
 impl JsonlMetricsSink {
     pub fn new(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        Self::with_flush_every(path, 1)
+    }
+
+    pub fn with_flush_every(path: impl AsRef<Path>, flush_every: usize) -> std::io::Result<Self> {
         if let Some(parent) = path
             .as_ref()
             .parent()
@@ -25,7 +30,11 @@ impl JsonlMetricsSink {
         }
         let file = File::create(path)?;
         Ok(Self {
-            writer: Mutex::new(BufWriter::new(file)),
+            state: Mutex::new(WriterState {
+                writer: BufWriter::new(file),
+                pending_events: 0,
+            }),
+            flush_every: flush_every.max(1),
         })
     }
 }
@@ -46,19 +55,28 @@ impl MetricsSink for JsonlMetricsSink {
         };
         line.push(b'\n');
 
-        let Ok(mut writer) = self.writer.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             warn!("profile writer lock is poisoned");
             return;
         };
 
-        if let Err(error) = writer.write_all(&line) {
+        if let Err(error) = state.writer.write_all(&line) {
             warn!(%error, "failed to write profile event");
             return;
         }
-        if let Err(error) = writer.flush() {
-            warn!(%error, "failed to flush profile event");
+        state.pending_events += 1;
+        if state.pending_events >= self.flush_every {
+            state.pending_events = 0;
+            if let Err(error) = state.writer.flush() {
+                warn!(%error, "failed to flush profile event");
+            }
         }
     }
+}
+
+struct WriterState {
+    writer: BufWriter<File>,
+    pending_events: usize,
 }
 
 #[derive(Serialize)]

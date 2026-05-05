@@ -10,6 +10,7 @@ Implemented low-copy zones:
 - Model manifests and compiled execution plans. These avoid repeated schema/field construction, output-schema construction, and normal-case input column name lookups on every request.
 - ONNX input fast path for non-null `float32` / `int64` primitive arrays and `fixed_size_list` columns. These are passed to `ort` as borrowed `TensorRef` views over Arrow value buffers when dtype, shape, and contiguous CPU layout match the model input.
 - ONNX output binding for known `float32` output shapes. The backend preallocates ORT output tensors and runs via `IoBinding`, avoiding ONNX Runtime-managed output allocation for these outputs.
+- ONNX inference is executed in `spawn_blocking`, which prevents synchronous ORT work from blocking Tokio worker threads. This is a scheduling boundary, not a memory-copy optimization.
 - Stateful Flight stream decode/encode. A `DoExchange` stream can carry one schema followed by multiple `RecordBatch` values, so schema IPC framing is not repeated for every batch in that stream.
 
 Potential low-copy zones:
@@ -23,6 +24,7 @@ Likely copy zones:
 - CPU to GPU transfer.
 - Backend-specific temporary allocations.
 - Output tensor to Arrow array construction. Current ONNX output binding reduces ORT-side allocation, but Arrow output arrays are still materialized from ORT output data.
+- ONNX timeout cancellation bookkeeping. Each ORT call with scheduler timeout metadata creates `RunOptions` and a small timer thread that can set ORT's terminate flag.
 - Splitting or coalescing batches once dynamic batching is implemented. Coalescing multiple Arrow batches into one backend tensor will improve backend throughput, but may introduce batch concatenation copies unless the runtime can consume chunked Arrow buffers directly.
 
 Full zero-copy is not guaranteed because ML runtimes have layout, dtype, device, and ownership constraints that differ from Arrow. Copy-count instrumentation is planned so operators can see where allocations happen per backend.

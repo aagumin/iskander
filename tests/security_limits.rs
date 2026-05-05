@@ -12,7 +12,7 @@ fn batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
 
 fn id_schema() -> ModelSchema {
     ModelSchema {
-        model_name: "mock-embeddings".to_string(),
+        model_name: "test-model".to_string(),
         version: None,
         inputs: vec![ModelInputSpec {
             name: "id".to_string(),

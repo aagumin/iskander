@@ -9,7 +9,6 @@ Client
   -> Schema Validator / Security Limits
   -> Batch Scheduler
   -> Backend Registry
-       -> Mock Backend
        -> ONNX Backend
        -> SafeTensors Artifact Loader
        -> Torch Worker Backend
@@ -29,7 +28,7 @@ FlightDescriptor(model_name)
   -> stateful FlightDataDecoder
   -> RecordBatch
   -> compiled schema validator
-  -> BatchScheduler timeout boundary
+  -> BatchScheduler scheduler-wait timeout boundary
   -> backend execution plan
   -> RecordBatch response
   -> stateful FlightDataEncoder
@@ -63,6 +62,6 @@ shape = [10]
 
 This keeps the serving contract explicit and stable. ONNX Runtime still owns model execution, hardware providers, graph optimization, and device transfers.
 
-`BatchScheduler` is intentionally simple in the MVP. One decoded batch maps to one backend call, validation runs before inference, and backend execution is wrapped in a timeout. Future work can add stream coalescing, dynamic batching, queues, priority, per-model concurrency, and backpressure without changing backend contracts.
+`BatchScheduler` is intentionally simple in the MVP. One decoded batch maps to one backend call, validation runs before inference, and backend execution is wrapped in a scheduler wait timeout. For ONNX, the backend also passes a matching ORT `RunOptions::terminate()` timer into ONNX Runtime. Future work can add stream coalescing, dynamic batching, queues, priority, per-model concurrency, and backpressure without changing backend contracts.
 
-Backends live in `iskander-backends`. The mock backend is complete and deterministic. ONNX Runtime is the first real runtime backend and delegates hardware acceleration to ORT execution providers. SafeTensors is artifact metadata support, while Torch/Python models should run behind external worker processes.
+Backends live in `iskander-backends`. ONNX Runtime is the first real runtime backend and delegates hardware acceleration to ORT execution providers. SafeTensors is artifact metadata support, while Torch/Python models should run behind external worker processes.

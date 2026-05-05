@@ -115,16 +115,6 @@ If Python dependencies are added later, add project metadata compatible with `uv
 
 ## Backend Guidance
 
-The mock backend is required to remain fully functional.
-
-Mock backend behavior:
-
-- Input includes `id: utf8` and optional `feature_*: float32` columns.
-- Output includes `id: utf8`, `score: float32`, and `embedding: fixed_size_list<float32>[8]`.
-- Preserve row order.
-- Handle empty batches.
-- Keep outputs deterministic.
-
 ONNX backend:
 
 - Keep behind the `onnx` feature.
@@ -132,6 +122,8 @@ ONNX backend:
 - Treat ONNX Runtime as the primary production-oriented in-process backend.
 - Delegate GPU/accelerator execution to ORT execution providers rather than custom device code.
 - Current mapping supports `Float32` scalar columns and `fixed_size_list<float32>[N]` columns.
+- Run synchronous ORT calls behind `tokio::task::spawn_blocking`.
+- Use ORT `RunOptions::terminate()` when scheduler timeout metadata is present. This is cooperative backend cancellation, not process isolation.
 - Add dtype/rank support incrementally with tests.
 
 SafeTensors backend:
@@ -231,9 +223,8 @@ Current root integration tests cover:
 
 - Schema validation success and failures.
 - Security limit failures.
-- Mock backend output shape and row count.
-- Backend registry model-not-found behavior.
-- Scheduler smoke flow.
+- Backend registry model-not-found and duplicate-registration behavior.
+- Scheduler timeout, failure metrics, and smoke flow.
 
 Add tests before or with behavior changes. Keep tests focused on public contracts rather than implementation details.
 
@@ -260,12 +251,12 @@ max_string_bytes = 16777216
 max_nested_depth = 8
 request_timeout_ms = 30000
 
-[[models]]
-name = "mock-embeddings"
-backend = "mock"
-path = ""
-
-# ONNX Runtime models can add:
+# ONNX Runtime models:
+# [[models]]
+# name = "onnx-scoring"
+# backend = "onnx"
+# path = "models/scoring.onnx"
+# schema_path = "models/scoring.arrow.toml"
 # execution_providers = ["cpu"]
 # intra_threads = 4
 # inter_threads = 1

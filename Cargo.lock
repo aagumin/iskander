@@ -889,6 +889,7 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "async-trait",
  "iskander-backends",
  "iskander-core",
  "iskander-server",
@@ -905,6 +906,7 @@ dependencies = [
  "iskander-core",
  "ort",
  "safetensors",
+ "tokio",
 ]
 
 [[package]]
@@ -942,6 +944,7 @@ dependencies = [
  "arrow-flight",
  "arrow-ipc",
  "arrow-schema",
+ "async-trait",
  "clap",
  "futures",
  "iskander-backends",

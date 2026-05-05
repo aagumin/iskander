@@ -23,9 +23,15 @@ impl BackendRegistry {
         Self::default()
     }
 
-    pub fn register(&mut self, backend: Arc<dyn InferenceBackend>) {
-        self.backends
-            .insert(backend.schema().model_name.clone(), backend);
+    pub fn register(&mut self, backend: Arc<dyn InferenceBackend>) -> Result<(), InferenceError> {
+        let model_name = backend.schema().model_name.clone();
+        if self.backends.contains_key(&model_name) {
+            return Err(InferenceError::Internal(format!(
+                "duplicate model registration: {model_name}"
+            )));
+        }
+        self.backends.insert(model_name, backend);
+        Ok(())
     }
 
     pub fn get(&self, model_name: &str) -> Result<Arc<dyn InferenceBackend>, InferenceError> {

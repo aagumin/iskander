@@ -6,8 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["mock"]
-mock = []
+default = []
 onnx = ["dep:ort"]
 safetensors = ["dep:safetensors"]
 torch-worker = []
@@ -17,5 +16,6 @@ arrow-array.workspace = true
 arrow-schema.workspace = true
 iskander-core = { path = "../iskander-core" }
 async-trait.workspace = true
+tokio.workspace = true
 ort = { version = "=2.0.0-rc.12", optional = true }
 safetensors = { version = "0.7", optional = true }

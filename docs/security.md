@@ -11,6 +11,8 @@ The MVP applies request limits before backend execution:
 
 These limits reduce accidental OOM risk and reject malformed or unexpectedly large Arrow payloads before they reach model runtimes. Estimated bytes are based on Arrow array memory size and should be treated as a guardrail, not an exact allocator accounting.
 
+`request_timeout_ms` is a scheduler wait timeout. It bounds how long the async server path waits for a backend result. For ONNX, Iskander also passes the timeout into ORT `RunOptions` and triggers `RunOptions::terminate()` when the timer expires. This is cooperative cancellation inside ONNX Runtime, not a hard kill. External worker backends should use process-level cancellation or worker recycling for stronger isolation.
+
 Malformed Arrow payload handling currently relies on Arrow Flight and Arrow IPC decoding errors. Future hardening should add fuzz tests and stricter error reporting.
 
 Planned controls:

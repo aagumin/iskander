@@ -1,5 +1,9 @@
 #[cfg(feature = "onnx")]
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
 
 #[cfg(feature = "onnx")]
 use arrow_array::{Array, ArrayRef, FixedSizeListArray, Float32Array, Int64Array, RecordBatch};
@@ -70,7 +74,7 @@ pub struct OnnxBackend {
     #[cfg(feature = "onnx")]
     plan: OnnxExecutionPlan,
     #[cfg(feature = "onnx")]
-    session: Mutex<ort::session::Session>,
+    session: Arc<Mutex<ort::session::Session>>,
 }
 
 impl OnnxBackend {
@@ -120,7 +124,7 @@ impl OnnxBackend {
         Ok(Self {
             schema,
             plan,
-            session: Mutex::new(session),
+            session: Arc::new(Mutex::new(session)),
         })
     }
 
@@ -158,33 +162,11 @@ impl InferenceBackend for OnnxBackend {
 
     #[cfg(feature = "onnx")]
     async fn infer(&self, request: InferenceRequest) -> Result<InferenceResponse, InferenceError> {
-        let prepared = record_batch_to_onnx_inputs_with_plan(&self.plan.inputs, &request.batch)?;
-        let _borrowed_input_bytes = prepared.borrowed_input_bytes;
-        let _copied_input_bytes = prepared.copied_input_bytes;
-        let mut session = self.session.lock().map_err(|err| {
-            InferenceError::Internal(format!("ONNX session lock poisoned: {err}"))
-        })?;
-        let mut binding = session.create_binding().map_backend_err()?;
-        for (name, value) in &prepared.inputs {
-            binding
-                .bind_input(name.as_str(), &**value)
-                .map_backend_err()?;
-        }
-        let output_plans =
-            output_buffer_plans_from_plan(&self.plan.outputs, request.batch.num_rows())?;
-        let _preallocated_output_bytes = output_plans
-            .iter()
-            .map(|plan| plan.element_count * std::mem::size_of::<f32>())
-            .sum::<usize>();
-        bind_preallocated_outputs(&mut binding, &output_plans)?;
-        let outputs = session.run_binding(&binding).map_backend_err()?;
-        let batch =
-            onnx_outputs_to_record_batch_with_plan(&self.plan, request.batch.num_rows(), &outputs)?;
-
-        Ok(InferenceResponse {
-            batch,
-            request_id: request.request_id,
-        })
+        let plan = self.plan.clone();
+        let session = Arc::clone(&self.session);
+        tokio::task::spawn_blocking(move || infer_blocking(plan, session, request))
+            .await
+            .map_err(|err| InferenceError::Internal(format!("ONNX blocking task failed: {err}")))?
     }
 
     #[cfg(not(feature = "onnx"))]
@@ -192,6 +174,73 @@ impl InferenceBackend for OnnxBackend {
         Err(InferenceError::UnsupportedBackend(
             "onnx feature is disabled".to_string(),
         ))
+    }
+}
+
+#[cfg(feature = "onnx")]
+fn infer_blocking(
+    plan: OnnxExecutionPlan,
+    session: Arc<Mutex<ort::session::Session>>,
+    request: InferenceRequest,
+) -> Result<InferenceResponse, InferenceError> {
+    let prepared = record_batch_to_onnx_inputs_with_plan(&plan.inputs, &request.batch)?;
+    let _borrowed_input_bytes = prepared.borrowed_input_bytes;
+    let _copied_input_bytes = prepared.copied_input_bytes;
+    let mut session = session
+        .lock()
+        .map_err(|err| InferenceError::Internal(format!("ONNX session lock poisoned: {err}")))?;
+    let mut binding = session.create_binding().map_backend_err()?;
+    for (name, value) in &prepared.inputs {
+        binding
+            .bind_input(name.as_str(), &**value)
+            .map_backend_err()?;
+    }
+    let output_plans = output_buffer_plans_from_plan(&plan.outputs, request.batch.num_rows())?;
+    let _preallocated_output_bytes = output_plans
+        .iter()
+        .map(|plan| plan.element_count * std::mem::size_of::<f32>())
+        .sum::<usize>();
+    bind_preallocated_outputs(&mut binding, &output_plans)?;
+    let run_options = Arc::new(ort::session::RunOptions::new().map_backend_err()?);
+    let _timeout_guard = request
+        .scheduler_wait_timeout_ms
+        .map(|timeout_ms| OrtRunTimeoutGuard::start(timeout_ms, Arc::clone(&run_options)));
+    let outputs = session
+        .run_binding_with_options(&binding, &run_options)
+        .map_backend_err()?;
+    let batch = onnx_outputs_to_record_batch_with_plan(&plan, request.batch.num_rows(), &outputs)?;
+
+    Ok(InferenceResponse {
+        batch,
+        request_id: request.request_id,
+    })
+}
+
+#[cfg(feature = "onnx")]
+struct OrtRunTimeoutGuard {
+    cancel: mpsc::Sender<()>,
+}
+
+#[cfg(feature = "onnx")]
+impl OrtRunTimeoutGuard {
+    fn start(timeout_ms: u64, run_options: Arc<ort::session::RunOptions>) -> Self {
+        let (cancel, cancelled) = mpsc::channel();
+        std::thread::spawn(move || {
+            if cancelled
+                .recv_timeout(Duration::from_millis(timeout_ms))
+                .is_err()
+            {
+                let _ = run_options.terminate();
+            }
+        });
+        Self { cancel }
+    }
+}
+
+#[cfg(feature = "onnx")]
+impl Drop for OrtRunTimeoutGuard {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(());
     }
 }
 
@@ -229,7 +278,7 @@ fn input_spec_from_outlet(
     Ok(ModelInputSpec {
         name: outlet.name().to_string(),
         dtype,
-        shape: arrow_column_shape(&shape, fixed_sequence_length),
+        shape: arrow_column_shape(&shape, fixed_sequence_length)?,
         required: true,
     })
 }
@@ -243,7 +292,7 @@ fn output_spec_from_outlet(
     Ok(ModelOutputSpec {
         name: outlet.name().to_string(),
         dtype,
-        shape: arrow_column_shape(&shape, fixed_sequence_length),
+        shape: arrow_column_shape(&shape, fixed_sequence_length)?,
     })
 }
 
@@ -271,18 +320,25 @@ fn dtype_and_shape(
 }
 
 #[cfg(feature = "onnx")]
-fn arrow_column_shape(onnx_shape: &[i64], fixed_sequence_length: Option<i64>) -> Vec<i64> {
+fn arrow_column_shape(
+    onnx_shape: &[i64],
+    fixed_sequence_length: Option<i64>,
+) -> Result<Vec<i64>, InferenceError> {
     if onnx_shape.len() <= 1 {
-        Vec::new()
+        return Ok(Vec::new());
     } else {
         onnx_shape[1..]
             .iter()
-            .map(|dim| {
-                if *dim < 0 {
-                    fixed_sequence_length.unwrap_or(*dim)
-                } else {
-                    *dim
-                }
+            .map(|dim| match *dim {
+                fixed if fixed > 0 => Ok(fixed),
+                dynamic if dynamic < 0 => fixed_sequence_length.ok_or_else(|| {
+                    InferenceError::UnsupportedBackend(format!(
+                        "dynamic ONNX dimension {dynamic} requires fixed_sequence_length for Arrow fixed-size list schema"
+                    ))
+                }),
+                invalid => Err(InferenceError::UnsupportedBackend(format!(
+                    "invalid ONNX dimension {invalid}; Arrow schema requires positive fixed dimensions"
+                ))),
             })
             .collect()
     }
@@ -311,13 +367,10 @@ impl OnnxExecutionPlan {
             .iter()
             .cloned()
             .enumerate()
-            .map(|(preferred_column_index, spec)| OnnxInputPlan {
-                name: spec.name.clone(),
-                dtype: spec.dtype,
-                preferred_column_index,
-                spec,
+            .map(|(preferred_column_index, spec)| {
+                OnnxInputPlan::compile(spec, preferred_column_index)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let outputs = schema
             .outputs
             .iter()
@@ -326,7 +379,7 @@ impl OnnxExecutionPlan {
         Ok(Self {
             inputs,
             outputs,
-            output_schema: std::sync::Arc::new(schema.output_arrow_schema()),
+            output_schema: std::sync::Arc::new(schema.output_arrow_schema()?),
         })
     }
 }
@@ -338,6 +391,27 @@ struct OnnxInputPlan {
     dtype: TensorDType,
     preferred_column_index: usize,
     spec: ModelInputSpec,
+}
+
+#[cfg(feature = "onnx")]
+impl OnnxInputPlan {
+    fn compile(
+        spec: ModelInputSpec,
+        preferred_column_index: usize,
+    ) -> Result<Self, InferenceError> {
+        if !spec.shape.is_empty() && fixed_size_width(&spec.shape).is_none() {
+            return Err(InferenceError::Backend(format!(
+                "invalid ONNX input shape for {}: {:?}",
+                spec.name, spec.shape
+            )));
+        }
+        Ok(Self {
+            name: spec.name.clone(),
+            dtype: spec.dtype,
+            preferred_column_index,
+            spec,
+        })
+    }
 }
 
 #[cfg(feature = "onnx")]
@@ -391,13 +465,8 @@ fn record_batch_to_onnx_inputs_with_stats<'a>(
         .iter()
         .cloned()
         .enumerate()
-        .map(|(preferred_column_index, spec)| OnnxInputPlan {
-            name: spec.name.clone(),
-            dtype: spec.dtype,
-            preferred_column_index,
-            spec,
-        })
-        .collect::<Vec<_>>();
+        .map(|(preferred_column_index, spec)| OnnxInputPlan::compile(spec, preferred_column_index))
+        .collect::<Result<Vec<_>, _>>()?;
     record_batch_to_onnx_inputs_with_plan(&plans, batch)
 }
 
@@ -526,14 +595,18 @@ fn f32_column_to_tensor_view<'a>(
         return Ok((vec![rows as i64], primitive_f32_slice(array)));
     }
 
-    let (tensor_shape, values) = fixed_list_values::<Float32Array>(
+    let (tensor_shape, values, parent_null_count) = fixed_list_values::<Float32Array>(
         spec,
         column,
         "Float32",
         std::any::type_name::<Float32Array>(),
         rows,
     )?;
-    Ok((tensor_shape, primitive_f32_slice(values)))
+    if parent_null_count > 0 {
+        Ok((tensor_shape, None))
+    } else {
+        Ok((tensor_shape, primitive_f32_slice(values)))
+    }
 }
 
 #[cfg(feature = "onnx")]
@@ -550,14 +623,18 @@ fn i64_column_to_tensor_view<'a>(
         return Ok((vec![rows as i64], primitive_i64_slice(array)));
     }
 
-    let (tensor_shape, values) = fixed_list_values::<Int64Array>(
+    let (tensor_shape, values, parent_null_count) = fixed_list_values::<Int64Array>(
         spec,
         column,
         "Int64",
         std::any::type_name::<Int64Array>(),
         rows,
     )?;
-    Ok((tensor_shape, primitive_i64_slice(values)))
+    if parent_null_count > 0 {
+        Ok((tensor_shape, None))
+    } else {
+        Ok((tensor_shape, primitive_i64_slice(values)))
+    }
 }
 
 #[cfg(feature = "onnx")]
@@ -567,7 +644,7 @@ fn fixed_list_values<'a, T: 'static>(
     dtype_name: &str,
     _rust_type_name: &str,
     rows: usize,
-) -> Result<(Vec<i64>, &'a T), InferenceError> {
+) -> Result<(Vec<i64>, &'a T, usize), InferenceError> {
     let expected_width = fixed_size_width(&spec.shape).ok_or_else(|| {
         InferenceError::Schema(format!(
             "invalid shape for column {}: {:?}",
@@ -600,7 +677,7 @@ fn fixed_list_values<'a, T: 'static>(
     let mut tensor_shape = Vec::with_capacity(spec.shape.len() + 1);
     tensor_shape.push(rows as i64);
     tensor_shape.extend(spec.shape.iter().copied());
-    Ok((tensor_shape, values))
+    Ok((tensor_shape, values, list.null_count()))
 }
 
 #[cfg(feature = "onnx")]
@@ -646,56 +723,52 @@ fn f32_column_to_tensor_parts(
         return Ok((vec![rows as i64], values));
     }
 
-    if !spec.shape.is_empty() {
-        let expected_width = fixed_size_width(&spec.shape).ok_or_else(|| {
+    let expected_width = fixed_size_width(&spec.shape).ok_or_else(|| {
+        InferenceError::Schema(format!(
+            "invalid shape for column {}: {:?}",
+            spec.name, spec.shape
+        ))
+    })?;
+    let list = column
+        .as_any()
+        .downcast_ref::<FixedSizeListArray>()
+        .ok_or_else(|| {
             InferenceError::Schema(format!(
-                "invalid shape for column {}: {:?}",
-                spec.name, spec.shape
+                "column {} must be fixed_size_list<Float32>[{}]",
+                spec.name, expected_width
             ))
         })?;
-        let list = column
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .ok_or_else(|| {
-                InferenceError::Schema(format!(
-                    "column {} must be fixed_size_list<Float32>[{}]",
-                    spec.name, expected_width
-                ))
-            })?;
-        if list.value_length() != expected_width {
-            return Err(InferenceError::Schema(format!(
-                "column {} expected fixed_size_list width {}, got {}",
-                spec.name,
-                expected_width,
-                list.value_length()
-            )));
-        }
-        let values = list
-            .values()
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .ok_or_else(|| {
-                InferenceError::Schema(format!("column {} list values must be Float32", spec.name))
-            })?;
-        let data = (0..values.len())
-            .map(|idx| {
-                if values.is_null(idx) {
-                    0.0
-                } else {
-                    values.value(idx)
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut tensor_shape = Vec::with_capacity(spec.shape.len() + 1);
-        tensor_shape.push(rows as i64);
-        tensor_shape.extend(spec.shape.iter().copied());
-        return Ok((tensor_shape, data));
+    if list.value_length() != expected_width {
+        return Err(InferenceError::Schema(format!(
+            "column {} expected fixed_size_list width {}, got {}",
+            spec.name,
+            expected_width,
+            list.value_length()
+        )));
     }
-
-    Err(InferenceError::UnsupportedBackend(format!(
-        "column {} has shape {:?}; current ONNX backend supports scalar or rank-2 Float32 tensors",
-        spec.name, spec.shape
-    )))
+    let values = list
+        .values()
+        .as_any()
+        .downcast_ref::<Float32Array>()
+        .ok_or_else(|| {
+            InferenceError::Schema(format!("column {} list values must be Float32", spec.name))
+        })?;
+    let width = expected_width as usize;
+    let mut data = Vec::with_capacity(rows * width);
+    for row in 0..rows {
+        for offset in 0..width {
+            let idx = row * width + offset;
+            data.push(if list.is_null(row) || values.is_null(idx) {
+                0.0
+            } else {
+                values.value(idx)
+            });
+        }
+    }
+    let mut tensor_shape = Vec::with_capacity(spec.shape.len() + 1);
+    tensor_shape.push(rows as i64);
+    tensor_shape.extend(spec.shape.iter().copied());
+    Ok((tensor_shape, data))
 }
 
 #[cfg(feature = "onnx")]
@@ -751,15 +824,18 @@ fn i64_column_to_tensor_parts(
         .ok_or_else(|| {
             InferenceError::Schema(format!("column {} list values must be Int64", spec.name))
         })?;
-    let data = (0..values.len())
-        .map(|idx| {
-            if values.is_null(idx) {
+    let width = expected_width as usize;
+    let mut data = Vec::with_capacity(rows * width);
+    for row in 0..rows {
+        for offset in 0..width {
+            let idx = row * width + offset;
+            data.push(if list.is_null(row) || values.is_null(idx) {
                 0
             } else {
                 values.value(idx)
-            }
-        })
-        .collect::<Vec<_>>();
+            });
+        }
+    }
     let mut tensor_shape = Vec::with_capacity(spec.shape.len() + 1);
     tensor_shape.push(rows as i64);
     tensor_shape.extend(spec.shape.iter().copied());
@@ -841,7 +917,12 @@ fn onnx_outputs_to_record_batch_with_plan(
     let mut columns = Vec::with_capacity(plan.outputs.len());
 
     for output_plan in &plan.outputs {
-        let output = &outputs[output_plan.name.as_str()];
+        let output = outputs.get(output_plan.name.as_str()).ok_or_else(|| {
+            InferenceError::Backend(format!(
+                "ONNX output {} was not returned by session",
+                output_plan.name
+            ))
+        })?;
         let (shape, data) = output.try_extract_tensor::<f32>().map_backend_err()?;
         let shape = shape.iter().copied().collect::<Vec<_>>();
         columns.push(f32_tensor_to_arrow_array(
@@ -1000,7 +1081,10 @@ impl<T, E: std::fmt::Display> MapBackendErr<T> for Result<T, E> {
 mod tests {
     use std::sync::Arc;
 
-    use arrow_array::{ArrayRef, FixedSizeListArray, Float32Array, Int64Array, RecordBatch};
+    use arrow_array::{
+        builder::{FixedSizeListBuilder, Float32Builder},
+        ArrayRef, FixedSizeListArray, Float32Array, Int64Array, RecordBatch,
+    };
     use arrow_schema::{DataType, Field, Schema};
 
     use super::*;
@@ -1148,6 +1232,41 @@ mod tests {
     }
 
     #[test]
+    fn copies_nullable_float32_fixed_list_parent_for_null_substitution() {
+        let specs = vec![ModelInputSpec {
+            name: "features".to_string(),
+            dtype: TensorDType::F32,
+            shape: vec![2],
+            required: true,
+        }];
+        let mut builder = FixedSizeListBuilder::new(Float32Builder::new(), 2);
+        builder.values().append_value(1.0);
+        builder.values().append_value(2.0);
+        builder.append(true);
+        builder.values().append_value(3.0);
+        builder.values().append_value(4.0);
+        builder.append(false);
+        let features = Arc::new(builder.finish()) as ArrayRef;
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "features",
+                DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), 2),
+                true,
+            )])),
+            vec![features],
+        )
+        .unwrap();
+
+        let prepared = record_batch_to_onnx_inputs_with_stats(&specs, &batch).unwrap();
+
+        assert_eq!(prepared.borrowed_input_bytes, 0);
+        assert_eq!(prepared.copied_input_bytes, 4 * std::mem::size_of::<f32>());
+        let (_, features) = &prepared.inputs[0];
+        let (_, data) = features.try_extract_tensor::<f32>().unwrap();
+        assert_eq!(data, &[1.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
     fn plans_preallocated_float32_outputs_for_known_shapes() {
         let specs = vec![
             ModelOutputSpec {
@@ -1198,6 +1317,27 @@ mod tests {
         assert_eq!(plan.outputs[0].name, "logits");
         assert_eq!(plan.outputs[0].per_row_elements, 10);
         assert_eq!(plan.output_schema.field(0).name(), "logits");
+    }
+
+    #[test]
+    fn rejects_invalid_input_shape_when_compiling_execution_plan() {
+        let schema = ModelSchema {
+            model_name: "invalid".to_string(),
+            version: None,
+            inputs: vec![ModelInputSpec {
+                name: "features".to_string(),
+                dtype: TensorDType::F32,
+                shape: vec![0],
+                required: true,
+            }],
+            outputs: vec![ModelOutputSpec {
+                name: "logits".to_string(),
+                dtype: TensorDType::F32,
+                shape: vec![10],
+            }],
+        };
+
+        assert!(OnnxExecutionPlan::compile(&schema).is_err());
     }
 
     #[test]
@@ -1256,14 +1396,32 @@ mod tests {
     #[test]
     fn applies_fixed_sequence_length_to_dynamic_onnx_tail_shape() {
         assert_eq!(
-            arrow_column_shape(&[-1, -1], Some(32)),
+            arrow_column_shape(&[-1, -1], Some(32)).unwrap(),
             vec![32],
             "dynamic sequence axis should become fixed Arrow list width"
         );
         assert_eq!(
-            arrow_column_shape(&[-1, -1, 384], Some(32)),
+            arrow_column_shape(&[-1, -1, 384], Some(32)).unwrap(),
             vec![32, 384],
             "rank-3 transformer output should become flattened fixed-size list"
         );
+    }
+
+    #[test]
+    fn rejects_dynamic_non_batch_dimension_without_fixed_sequence_length() {
+        let err = arrow_column_shape(&[-1, -1], None).unwrap_err();
+        assert!(err.to_string().contains("dynamic ONNX dimension"));
+    }
+
+    #[test]
+    fn rejects_output_shape_mismatch() {
+        let spec = ModelOutputSpec {
+            name: "embedding".to_string(),
+            dtype: TensorDType::F32,
+            shape: vec![2],
+        };
+
+        let err = f32_tensor_to_arrow_column(&spec, 2, &[2, 3], &[1.0, 2.0, 3.0]).unwrap_err();
+        assert!(err.to_string().contains("expected 4 values"));
     }
 }

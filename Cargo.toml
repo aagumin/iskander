@@ -41,6 +41,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 arrow-array.workspace = true
+async-trait.workspace = true
 iskander-backends = { path = "crates/iskander-backends" }
 iskander-core = { path = "crates/iskander-core" }
 iskander-server = { path = "crates/iskander-server" }

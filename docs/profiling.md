@@ -12,7 +12,8 @@ Start the server with:
 ```bash
 cargo run --release -p iskander-server --features onnx -- \
   --config benchmarks/onnx-serving/iskander-config.toml \
-  --profile-jsonl benchmarks/onnx-serving/results/server-profile.jsonl
+  --profile-jsonl benchmarks/onnx-serving/results/server-profile.jsonl \
+  --profile-flush-every 100
 ```
 
 The profiler writes one JSON object per inference request. Fields include:
@@ -29,6 +30,8 @@ The profiler writes one JSON object per inference request. Fields include:
 - `validation_duration_us`
 - `inference_duration_ms`
 - `inference_duration_us`
+- `outcome`
+- `error_kind` for failures
 
 Summarize the file:
 
@@ -37,7 +40,7 @@ uv run benchmarks/onnx-serving/scripts/summarize_server_profile.py \
   benchmarks/onnx-serving/results/server-profile.jsonl
 ```
 
-This profiler is intentionally simple and always off by default. It adds lock contention and buffered file writes on the request path, so use it to find phase-level bottlenecks, then disable it for clean throughput measurements.
+This profiler is intentionally simple and always off by default. It adds lock contention and buffered file writes on the request path, so use it to find phase-level bottlenecks, then disable it for clean throughput measurements. `--profile-flush-every` controls how often buffered JSONL records are flushed; keep it at `1` when debugging crashes and raise it during benchmark profiling to reduce per-request I/O overhead.
 
 ## CPU Sampling
 

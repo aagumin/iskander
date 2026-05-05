@@ -1,5 +1,24 @@
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceOutcome {
+    Success,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceMetricErrorKind {
+    Schema,
+    Limit,
+    Backend,
+    ModelNotFound,
+    UnsupportedBackend,
+    Internal,
+    Timeout,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InferenceMetric {
     pub request_id: Option<String>,
@@ -12,6 +31,9 @@ pub struct InferenceMetric {
     pub validation_duration_us: u64,
     pub inference_duration_ms: u64,
     pub inference_duration_us: u64,
+    pub outcome: InferenceOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<InferenceMetricErrorKind>,
 }
 
 pub trait MetricsSink: Send + Sync + 'static {

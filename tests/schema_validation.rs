@@ -9,7 +9,7 @@ use iskander_core::{
 
 fn model_schema() -> ModelSchema {
     ModelSchema {
-        model_name: "mock-embeddings".to_string(),
+        model_name: "test-model".to_string(),
         version: Some("test".to_string()),
         inputs: vec![
             ModelInputSpec {
