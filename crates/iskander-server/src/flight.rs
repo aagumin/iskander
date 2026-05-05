@@ -1,0 +1,292 @@
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+
+use arrow_array::RecordBatch;
+use arrow_flight::{
+    decode::{DecodedPayload, FlightDataDecoder},
+    encode::FlightDataEncoderBuilder,
+    error::FlightError,
+    flight_service_server::FlightService,
+    Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo,
+    HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaAsIpc, SchemaResult, Ticket,
+};
+use arrow_ipc::writer::IpcWriteOptions;
+use futures::{Stream, StreamExt, TryStreamExt};
+use iskander_core::{InferenceError, InferenceRequest};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Response, Status, Streaming};
+
+use crate::BatchScheduler;
+
+type FlightResult<T> = Result<Response<T>, Status>;
+type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
+
+pub struct InferenceFlightService {
+    scheduler: Arc<BatchScheduler>,
+}
+
+impl InferenceFlightService {
+    pub fn new(scheduler: Arc<BatchScheduler>) -> Self {
+        Self { scheduler }
+    }
+}
+
+#[tonic::async_trait]
+impl FlightService for InferenceFlightService {
+    type HandshakeStream = BoxFlightStream<HandshakeResponse>;
+    type ListFlightsStream = BoxFlightStream<FlightInfo>;
+    type DoGetStream = BoxFlightStream<FlightData>;
+    type DoPutStream = BoxFlightStream<PutResult>;
+    type DoExchangeStream = BoxFlightStream<FlightData>;
+    type DoActionStream = BoxFlightStream<arrow_flight::Result>;
+    type ListActionsStream = BoxFlightStream<ActionType>;
+
+    async fn handshake(
+        &self,
+        _request: Request<Streaming<HandshakeRequest>>,
+    ) -> FlightResult<Self::HandshakeStream> {
+        Err(Status::unimplemented("handshake is not implemented"))
+    }
+
+    async fn list_flights(
+        &self,
+        _request: Request<Criteria>,
+    ) -> FlightResult<Self::ListFlightsStream> {
+        Ok(Response::new(Box::pin(tokio_stream::empty())))
+    }
+
+    async fn get_flight_info(
+        &self,
+        _request: Request<FlightDescriptor>,
+    ) -> FlightResult<FlightInfo> {
+        Err(Status::unimplemented("get_flight_info is not implemented"))
+    }
+
+    async fn poll_flight_info(
+        &self,
+        _request: Request<FlightDescriptor>,
+    ) -> FlightResult<PollInfo> {
+        Err(Status::unimplemented("poll_flight_info is not implemented"))
+    }
+
+    async fn get_schema(&self, _request: Request<FlightDescriptor>) -> FlightResult<SchemaResult> {
+        let descriptor = _request.into_inner();
+        let schema = arrow_schema_for_descriptor(&self.scheduler, &descriptor)?;
+        let options = IpcWriteOptions::default();
+        let response = SchemaResult::try_from(SchemaAsIpc::new(&schema, &options))
+            .map_err(|err| Status::internal(err.to_string()))?;
+        Ok(Response::new(response))
+    }
+
+    async fn do_get(&self, _request: Request<Ticket>) -> FlightResult<Self::DoGetStream> {
+        Err(Status::unimplemented("do_get is not implemented"))
+    }
+
+    async fn do_put(
+        &self,
+        _request: Request<Streaming<FlightData>>,
+    ) -> FlightResult<Self::DoPutStream> {
+        Err(Status::unimplemented("do_put is not implemented"))
+    }
+
+    async fn do_exchange(
+        &self,
+        request: Request<Streaming<FlightData>>,
+    ) -> FlightResult<Self::DoExchangeStream> {
+        Ok(Response::new(Box::pin(exchange_response_stream(
+            request.into_inner(),
+            Arc::clone(&self.scheduler),
+        ))))
+    }
+
+    async fn do_action(&self, _request: Request<Action>) -> FlightResult<Self::DoActionStream> {
+        Err(Status::unimplemented("do_action is not implemented"))
+    }
+
+    async fn list_actions(
+        &self,
+        _request: Request<Empty>,
+    ) -> FlightResult<Self::ListActionsStream> {
+        Ok(Response::new(Box::pin(tokio_stream::empty())))
+    }
+}
+
+pub fn exchange_response_stream<S>(
+    input: S,
+    scheduler: Arc<BatchScheduler>,
+) -> impl Stream<Item = Result<FlightData, Status>> + Send + 'static
+where
+    S: Stream<Item = Result<FlightData, Status>> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let model_name = Arc::new(Mutex::new(None));
+    let decoder = FlightDataDecoder::new(strip_descriptor_only_messages(input, &model_name));
+
+    tokio::spawn(async move {
+        process_exchange(decoder, scheduler, tx, model_name).await;
+    });
+
+    FlightDataEncoderBuilder::new()
+        .build(ReceiverStream::new(rx))
+        .map_err(Status::from)
+}
+
+async fn process_exchange(
+    mut decoder: FlightDataDecoder,
+    scheduler: Arc<BatchScheduler>,
+    tx: tokio::sync::mpsc::Sender<Result<RecordBatch, FlightError>>,
+    model_name: Arc<Mutex<Option<String>>>,
+) {
+    while let Some(item) = decoder.next().await {
+        let decoded = match item {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                let _ = tx.send(Err(error)).await;
+                return;
+            }
+        };
+
+        if let Some(decoded_model_name) = decoded
+            .inner
+            .flight_descriptor
+            .as_ref()
+            .and_then(model_name_from_descriptor)
+        {
+            set_model_name_if_empty(&model_name, decoded_model_name);
+        }
+
+        let batch = match decoded.payload {
+            DecodedPayload::RecordBatch(batch) => batch,
+            DecodedPayload::Schema(_) | DecodedPayload::None => continue,
+        };
+
+        let Some(model_name) = current_model_name(&model_name) else {
+            let _ = tx
+                .send(Err(FlightError::from(Status::invalid_argument(
+                    "FlightDescriptor path must include model name",
+                ))))
+                .await;
+            return;
+        };
+
+        let response = match scheduler
+            .infer(InferenceRequest {
+                model_name,
+                batch,
+                request_id: None,
+            })
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = tx
+                    .send(Err(FlightError::from(status_from_error(error))))
+                    .await;
+                return;
+            }
+        };
+
+        if tx.send(Ok(response.batch)).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn strip_descriptor_only_messages<S>(
+    input: S,
+    model_name: &Arc<Mutex<Option<String>>>,
+) -> impl Stream<Item = Result<FlightData, FlightError>> + Send + 'static
+where
+    S: Stream<Item = Result<FlightData, Status>> + Send + 'static,
+{
+    let model_name = Arc::clone(model_name);
+    futures::stream::unfold(
+        (Box::pin(input), model_name),
+        |(mut input, model_name)| async move {
+            loop {
+                let item = input.next().await?;
+                let flight_data = match item {
+                    Ok(flight_data) => flight_data,
+                    Err(error) => {
+                        return Some((Err(FlightError::from(error)), (input, model_name)))
+                    }
+                };
+
+                if let Some(name) = flight_data
+                    .flight_descriptor
+                    .as_ref()
+                    .and_then(model_name_from_descriptor)
+                {
+                    set_model_name_if_empty(&model_name, name);
+                }
+
+                if is_descriptor_only_message(&flight_data) {
+                    continue;
+                }
+
+                return Some((Ok(flight_data), (input, model_name)));
+            }
+        },
+    )
+}
+
+fn is_descriptor_only_message(flight_data: &FlightData) -> bool {
+    flight_data.flight_descriptor.is_some()
+        && flight_data.data_header.is_empty()
+        && flight_data.data_body.is_empty()
+        && flight_data.app_metadata.is_empty()
+}
+
+fn set_model_name_if_empty(model_name: &Mutex<Option<String>>, value: String) {
+    let mut guard = model_name
+        .lock()
+        .expect("model name mutex should not be poisoned");
+    if guard.is_none() {
+        *guard = Some(value);
+    }
+}
+
+fn current_model_name(model_name: &Mutex<Option<String>>) -> Option<String> {
+    model_name
+        .lock()
+        .expect("model name mutex should not be poisoned")
+        .clone()
+}
+
+fn arrow_schema_for_descriptor(
+    scheduler: &BatchScheduler,
+    descriptor: &FlightDescriptor,
+) -> Result<arrow_schema::Schema, Status> {
+    let model_name = model_name_from_descriptor(descriptor)
+        .ok_or_else(|| Status::invalid_argument("FlightDescriptor path must include model name"))?;
+    let model_schema = scheduler
+        .model_schema(&model_name)
+        .map_err(status_from_error)?;
+
+    match descriptor.path.get(1).map(String::as_str) {
+        Some("input") | Some("inputs") => Ok(model_schema.input_arrow_schema()),
+        Some("output") | Some("outputs") | None => Ok(model_schema.output_arrow_schema()),
+        Some(other) => Err(Status::invalid_argument(format!(
+            "schema selector must be input or output, got {other}"
+        ))),
+    }
+}
+
+fn model_name_from_descriptor(descriptor: &FlightDescriptor) -> Option<String> {
+    descriptor.path.first().cloned()
+}
+
+fn status_from_error(error: InferenceError) -> Status {
+    match error {
+        InferenceError::Schema(message) | InferenceError::Limit(message) => {
+            Status::invalid_argument(message)
+        }
+        InferenceError::ModelNotFound(message) => Status::not_found(message),
+        InferenceError::UnsupportedBackend(message) => Status::failed_precondition(message),
+        InferenceError::Backend(message) | InferenceError::Internal(message) => {
+            Status::internal(message)
+        }
+    }
+}

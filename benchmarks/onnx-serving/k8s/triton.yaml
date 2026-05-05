@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton
+  namespace: onnx-serving-bench
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: triton
+  template:
+    metadata:
+      labels:
+        app: triton
+    spec:
+      containers:
+        - name: triton
+          image: nvcr.io/nvidia/tritonserver:25.02-py3
+          args: ["tritonserver", "--model-repository=/model-repository"]
+          ports:
+            - containerPort: 8000
+              name: http
+            - containerPort: 8001
+              name: grpc
+            - containerPort: 8002
+              name: metrics
+          volumeMounts:
+            - name: model-repository
+              mountPath: /model-repository
+              subPath: triton-model-repository
+      volumes:
+        - name: model-repository
+          persistentVolumeClaim:
+            claimName: onnx-bench-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: triton
+  namespace: onnx-serving-bench
+spec:
+  selector:
+    app: triton
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+    - name: grpc
+      port: 8001
+      targetPort: 8001
+    - name: metrics
+      port: 8002
+      targetPort: 8002

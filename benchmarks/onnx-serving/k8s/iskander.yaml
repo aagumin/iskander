@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iskander
+  namespace: onnx-serving-bench
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: iskander
+  template:
+    metadata:
+      labels:
+        app: iskander
+    spec:
+      containers:
+        - name: iskander
+          image: ghcr.io/your-org/iskander-server:bench
+          args: ["--config", "/config/config.toml"]
+          ports:
+            - containerPort: 50051
+              name: flight
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: models
+              mountPath: /models
+      volumes:
+        - name: config
+          configMap:
+            name: iskander-config
+        - name: models
+          persistentVolumeClaim:
+            claimName: onnx-bench-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iskander
+  namespace: onnx-serving-bench
+spec:
+  selector:
+    app: iskander
+  ports:
+    - name: flight
+      port: 50051
+      targetPort: 50051

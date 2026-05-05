@@ -1,0 +1,58 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Cargo local/package artifacts
+*.crate
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local model artifacts
+/models/
+*.onnx
+*.ort
+*.safetensors
+*.pt
+*.pth
+*.pkl
+*.pickle
+
+# Keep Arrow schema manifests for generated benchmark models.
+!benchmarks/onnx-serving/models/*.arrow.toml
+
+# Benchmark generated artifacts
+/benchmarks/onnx-serving/model-repository/
+/benchmarks/onnx-serving/results/
+profile.json
+profile.json.gz
+*.sample.txt
+*.speedscope.json
+*.pprof
+perf.data
+perf.data.old
+
+# Local logs
+*.log
+*.jsonl
+!benchmarks/**/README.md

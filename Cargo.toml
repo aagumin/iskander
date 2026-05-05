@@ -1,0 +1,52 @@
+[package]
+name = "iskander"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[workspace]
+members = [
+    "crates/iskander-core",
+    "crates/iskander-backends",
+    "crates/iskander-server",
+    "crates/iskander-client",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "TBD"
+repository = "https://example.com/iskander"
+rust-version = "1.75"
+
+[workspace.dependencies]
+arrow-array = "58.1.0"
+arrow-flight = "58.1.0"
+arrow-ipc = "58.1.0"
+arrow-schema = "58.1.0"
+async-trait = "0.1"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
+tokio-stream = "0.1"
+toml = "0.9"
+tonic = "0.14"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+arrow-array.workspace = true
+iskander-backends = { path = "crates/iskander-backends" }
+iskander-core = { path = "crates/iskander-core" }
+iskander-server = { path = "crates/iskander-server" }
+arrow-schema.workspace = true
+tokio.workspace = true
+
+[profile.profiling]
+inherits = "release"
+debug = true
