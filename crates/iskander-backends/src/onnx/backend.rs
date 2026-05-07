@@ -250,13 +250,39 @@ fn model_schema_from_session(
     session: &ort::session::Session,
     fixed_sequence_length: Option<i64>,
 ) -> Result<ModelSchema, InferenceError> {
-    let inputs = session
-        .inputs()
+    model_schema_from_outlets(
+        model_name,
+        session.inputs(),
+        session.outputs(),
+        fixed_sequence_length,
+    )
+}
+
+#[cfg(feature = "onnx")]
+pub fn infer_model_schema_from_file(
+    model_name: &str,
+    model_path: &Path,
+    fixed_sequence_length: Option<i64>,
+) -> Result<ModelSchema, InferenceError> {
+    let session = ort::session::Session::builder()
+        .map_backend_err()?
+        .commit_from_file(model_path)
+        .map_backend_err()?;
+    model_schema_from_session(model_name, &session, fixed_sequence_length)
+}
+
+#[cfg(feature = "onnx")]
+fn model_schema_from_outlets(
+    model_name: &str,
+    inputs: &[ort::value::Outlet],
+    outputs: &[ort::value::Outlet],
+    fixed_sequence_length: Option<i64>,
+) -> Result<ModelSchema, InferenceError> {
+    let inputs = inputs
         .iter()
         .map(|outlet| input_spec_from_outlet(outlet, fixed_sequence_length))
         .collect::<Result<Vec<_>, _>>()?;
-    let outputs = session
-        .outputs()
+    let outputs = outputs
         .iter()
         .map(|outlet| output_spec_from_outlet(outlet, fixed_sequence_length))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1411,6 +1437,62 @@ mod tests {
     fn rejects_dynamic_non_batch_dimension_without_fixed_sequence_length() {
         let err = arrow_column_shape(&[-1, -1], None).unwrap_err();
         assert!(err.to_string().contains("dynamic ONNX dimension"));
+    }
+
+    #[test]
+    fn infers_model_schema_from_outlets() {
+        let inputs = vec![
+            ort::value::Outlet::new(
+                "input_ids",
+                ort::value::ValueType::Tensor {
+                    ty: ort::value::TensorElementType::Int64,
+                    shape: vec![-1_i64, -1].into(),
+                    dimension_symbols: ort::value::SymbolicDimensions::empty(2),
+                },
+            ),
+            ort::value::Outlet::new(
+                "attention_mask",
+                ort::value::ValueType::Tensor {
+                    ty: ort::value::TensorElementType::Int64,
+                    shape: vec![-1_i64, -1].into(),
+                    dimension_symbols: ort::value::SymbolicDimensions::empty(2),
+                },
+            ),
+        ];
+        let outputs = vec![ort::value::Outlet::new(
+            "logits",
+            ort::value::ValueType::Tensor {
+                ty: ort::value::TensorElementType::Float32,
+                shape: vec![-1_i64, -1, 33].into(),
+                dimension_symbols: ort::value::SymbolicDimensions::empty(3),
+            },
+        )];
+
+        let schema = model_schema_from_outlets("privacy-filter", &inputs, &outputs, Some(128))
+            .expect("simple tensor ONNX metadata should infer a model schema");
+
+        assert_eq!(schema.model_name, "privacy-filter");
+        assert_eq!(schema.inputs[0].name, "input_ids");
+        assert_eq!(schema.inputs[0].dtype, TensorDType::I64);
+        assert_eq!(schema.inputs[0].shape, vec![128]);
+        assert_eq!(schema.outputs[0].name, "logits");
+        assert_eq!(schema.outputs[0].dtype, TensorDType::F32);
+        assert_eq!(schema.outputs[0].shape, vec![128, 33]);
+    }
+
+    #[test]
+    fn rejects_unsupported_onnx_tensor_dtype_in_schema_inference() {
+        let inputs = vec![ort::value::Outlet::new(
+            "unsupported",
+            ort::value::ValueType::Tensor {
+                ty: ort::value::TensorElementType::Float16,
+                shape: vec![-1_i64, 8].into(),
+                dimension_symbols: ort::value::SymbolicDimensions::empty(2),
+            },
+        )];
+
+        let err = model_schema_from_outlets("unsupported", &inputs, &[], Some(8)).unwrap_err();
+        assert!(err.to_string().contains("not supported yet"));
     }
 
     #[test]

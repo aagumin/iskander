@@ -4,10 +4,10 @@ use arrow_array::{ArrayRef, Float32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use iskander_core::{
-    BackendKind, BackendRegistry, InferenceBackend, InferenceError, InferenceRequest,
-    InferenceResponse, ModelInputSpec, ModelOutputSpec, ModelSchema, SecurityLimits, TensorDType,
+    BackendKind, BackendRegistry, InferenceBackend, InferenceEngine, InferenceError,
+    InferenceRequest, InferenceResponse, ModelInputSpec, ModelOutputSpec, ModelSchema,
+    SecurityLimits, TensorDType,
 };
-use iskander_server::BatchScheduler;
 
 #[tokio::test]
 async fn scheduler_validates_and_runs_backend() {
@@ -15,7 +15,7 @@ async fn scheduler_validates_and_runs_backend() {
     registry
         .register(Arc::new(TestBackend::new("test-model")))
         .unwrap();
-    let scheduler = BatchScheduler::new(Arc::new(registry), SecurityLimits::default());
+    let scheduler = InferenceEngine::new(Arc::new(registry), SecurityLimits::default());
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![
             Field::new("id", DataType::Utf8, false),

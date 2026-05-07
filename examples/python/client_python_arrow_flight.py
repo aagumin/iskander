@@ -14,12 +14,10 @@ def infer_batch(endpoint: str, model_name: str, batch: pa.RecordBatch) -> pa.Tab
 
 
 if __name__ == "__main__":
+    user_ids = pa.array([42, 100, 7, 305], type=pa.int64())
+    movie_ids = pa.array([10, 150, 42, 999], type=pa.int64())
     batch = pa.record_batch(
-        [
-            pa.array(["a", "b"], type=pa.utf8()),
-            pa.array([1.0, 2.0], type=pa.float32()),
-            pa.array([3.0, 4.0], type=pa.float32()),
-        ],
-        names=["id", "feature_1", "feature_2"],
+        [user_ids, movie_ids],
+        names=["user_id", "movie_id"],
     )
-    print(infer_batch("grpc://127.0.0.1:50051", "mock-embeddings", batch))
+    print(infer_batch("grpc://127.0.0.1:50051", "movielens-two-tower", batch))

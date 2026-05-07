@@ -1,7 +1,0 @@
-{
-  "name": "dynamic-mlp",
-  "implementation": "runtime.OnnxRuntime",
-  "parameters": {
-    "uri": "model.onnx"
-  }
-}

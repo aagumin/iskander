@@ -1,8 +1,16 @@
+pub mod bootstrap;
+pub mod config;
 pub mod flight;
+pub mod iskander;
 pub mod profiling;
-pub mod scheduler;
-pub mod service;
 pub mod shutdown;
 
-pub use scheduler::BatchScheduler;
-pub use service::{build_registry, load_config};
+pub use iskander_core::InferenceEngine;
+pub use iskander::Iskander;
+pub use bootstrap::build_registry;
+pub use config::load_config;
+use tracing_subscriber::EnvFilter;
+
+pub fn default_env_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+}

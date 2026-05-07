@@ -1,6 +1,9 @@
 use std::{
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use arrow_array::RecordBatch;
@@ -14,22 +17,25 @@ use arrow_flight::{
 };
 use arrow_ipc::writer::IpcWriteOptions;
 use futures::{Stream, StreamExt, TryStreamExt};
-use iskander_core::{InferenceError, InferenceRequest};
+use iskander_core::{InferenceEngine, InferenceError, InferenceRequest};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
-
-use crate::BatchScheduler;
+use tracing::{debug, warn};
 
 type FlightResult<T> = Result<Response<T>, Status>;
 type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
 
 pub struct InferenceFlightService {
-    scheduler: Arc<BatchScheduler>,
+    scheduler: Arc<InferenceEngine>,
+    next_request_id: Arc<AtomicU64>,
 }
 
 impl InferenceFlightService {
-    pub fn new(scheduler: Arc<BatchScheduler>) -> Self {
-        Self { scheduler }
+    pub fn new(scheduler: Arc<InferenceEngine>) -> Self {
+        Self {
+            scheduler,
+            next_request_id: Arc::new(AtomicU64::new(1)),
+        }
     }
 }
 
@@ -73,6 +79,7 @@ impl FlightService for InferenceFlightService {
 
     async fn get_schema(&self, _request: Request<FlightDescriptor>) -> FlightResult<SchemaResult> {
         let descriptor = _request.into_inner();
+        debug!(path = ?descriptor.path, "handling Flight get_schema request");
         let schema = arrow_schema_for_descriptor(&self.scheduler, &descriptor)?;
         let options = IpcWriteOptions::default();
         let response = SchemaResult::try_from(SchemaAsIpc::new(&schema, &options))
@@ -95,9 +102,11 @@ impl FlightService for InferenceFlightService {
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> FlightResult<Self::DoExchangeStream> {
+        debug!("opening Flight DoExchange stream");
         Ok(Response::new(Box::pin(exchange_response_stream(
             request.into_inner(),
             Arc::clone(&self.scheduler),
+            Arc::clone(&self.next_request_id),
         ))))
     }
 
@@ -115,7 +124,8 @@ impl FlightService for InferenceFlightService {
 
 pub fn exchange_response_stream<S>(
     input: S,
-    scheduler: Arc<BatchScheduler>,
+    scheduler: Arc<InferenceEngine>,
+    request_counter: Arc<AtomicU64>,
 ) -> impl Stream<Item = Result<FlightData, Status>> + Send + 'static
 where
     S: Stream<Item = Result<FlightData, Status>> + Send + 'static,
@@ -125,7 +135,7 @@ where
     let decoder = FlightDataDecoder::new(strip_descriptor_only_messages(input, &model_name));
 
     tokio::spawn(async move {
-        process_exchange(decoder, scheduler, tx, model_name).await;
+        process_exchange(decoder, scheduler, tx, model_name, request_counter).await;
     });
 
     FlightDataEncoderBuilder::new()
@@ -135,14 +145,16 @@ where
 
 async fn process_exchange(
     mut decoder: FlightDataDecoder,
-    scheduler: Arc<BatchScheduler>,
+    scheduler: Arc<InferenceEngine>,
     tx: tokio::sync::mpsc::Sender<Result<RecordBatch, FlightError>>,
     model_name: Arc<Mutex<Option<String>>>,
+    request_counter: Arc<AtomicU64>,
 ) {
     while let Some(item) = decoder.next().await {
         let decoded = match item {
             Ok(decoded) => decoded,
             Err(error) => {
+                warn!(%error, "Flight decoder returned error");
                 let _ = tx.send(Err(error)).await;
                 return;
             }
@@ -155,6 +167,7 @@ async fn process_exchange(
             .and_then(model_name_from_descriptor)
         {
             if let Err(status) = set_or_check_model_name(&model_name, decoded_model_name) {
+                warn!(%status, "Flight stream provided invalid model descriptor");
                 let _ = tx.send(Err(FlightError::from(status))).await;
                 return;
             }
@@ -168,6 +181,7 @@ async fn process_exchange(
         let model_name = match current_model_name(&model_name) {
             Ok(Some(model_name)) => model_name,
             Ok(None) => {
+                warn!("Flight stream is missing model descriptor");
                 let _ = tx
                     .send(Err(FlightError::from(Status::invalid_argument(
                         "FlightDescriptor path must include model name",
@@ -176,33 +190,55 @@ async fn process_exchange(
                 return;
             }
             Err(status) => {
+                warn!(%status, "failed to read current Flight model descriptor");
                 let _ = tx.send(Err(FlightError::from(status))).await;
                 return;
             }
         };
+        let request_id = next_request_id(&request_counter);
+        debug!(
+            %request_id,
+            %model_name,
+            batch_rows = batch.num_rows(),
+            batch_columns = batch.num_columns(),
+            "decoded Flight RecordBatch"
+        );
 
         let response = match scheduler
             .infer(InferenceRequest {
                 model_name,
                 batch,
-                request_id: None,
+                request_id: Some(request_id.clone()),
                 scheduler_wait_timeout_ms: None,
             })
             .await
         {
             Ok(response) => response,
             Err(error) => {
+                warn!(
+                    %request_id,
+                    %error,
+                    "Flight inference request failed"
+                );
                 let _ = tx
                     .send(Err(FlightError::from(status_from_error(error))))
                     .await;
                 return;
             }
         };
+        debug!(
+            %request_id,
+            response_rows = response.batch.num_rows(),
+            response_columns = response.batch.num_columns(),
+            "sending Flight response batch"
+        );
 
         if tx.send(Ok(response.batch)).await.is_err() {
+            debug!(%request_id, "Flight response stream receiver dropped");
             return;
         }
     }
+    debug!("Flight DoExchange stream completed");
 }
 
 fn strip_descriptor_only_messages<S>(
@@ -231,6 +267,7 @@ where
                     .and_then(model_name_from_descriptor)
                 {
                     if let Err(status) = set_or_check_model_name(&model_name, name) {
+                        warn!(%status, "Flight stream provided invalid descriptor-only message");
                         return Some((Err(FlightError::from(status)), (input, model_name)));
                     }
                 }
@@ -279,7 +316,7 @@ fn current_model_name(model_name: &Mutex<Option<String>>) -> Result<Option<Strin
 }
 
 fn arrow_schema_for_descriptor(
-    scheduler: &BatchScheduler,
+    scheduler: &InferenceEngine,
     descriptor: &FlightDescriptor,
 ) -> Result<arrow_schema::Schema, Status> {
     let model_name = model_name_from_descriptor(descriptor)
@@ -316,4 +353,8 @@ fn status_from_error(error: InferenceError) -> Status {
             Status::internal(message)
         }
     }
+}
+
+fn next_request_id(counter: &AtomicU64) -> String {
+    format!("flight-{}", counter.fetch_add(1, Ordering::Relaxed))
 }

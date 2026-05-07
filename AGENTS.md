@@ -43,14 +43,24 @@ Arrow Flight RecordBatch
 
 ## Architecture Boundaries
 
-Keep module boundaries strict:
+Keep module boundaries strict. The project follows a lightweight hexagonal/onion architecture:
 
-- `iskander-core`: contracts, validation, security limits, backend trait, registry, config, metrics, typed errors.
+- `iskander-core::domain`: stable domain structs and typed errors (`ModelSchema`, tensor specs, request/response, limits).
+- `iskander-core::ports`: traits implemented by adapters (`InferenceBackend`, `MetricsSink`).
+- `iskander-core::application`: core use-case services (`SchemaValidator`, `BackendRegistry`, startup config DTOs).
 - `iskander-backends`: backend implementations and stubs.
 - `iskander-server`: Arrow Flight transport, scheduler, CLI, shutdown, service wiring.
-- `iskander-client`: client-side skeletons and future client helpers.
 - `examples/`: intended user experience, not core logic.
 - `docs/`: architecture, memory model, schema contracts, security, and backend guidance.
+
+Dependency direction points inward:
+
+```text
+adapters -> application -> domain
+adapters -> ports
+```
+
+Domain modules must not depend on `tonic`, `arrow-flight`, `ort`, filesystem layout, or Tokio networking. Application services can depend on domain and ports, but not on concrete transport or backend crates. Adapters perform boundary conversion and own external library integration.
 
 Do not mix transport logic, validation logic, backend logic, scheduler logic, and config parsing.
 

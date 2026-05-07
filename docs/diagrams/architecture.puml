@@ -1,0 +1,100 @@
+@startuml
+title Iskander Hexagonal Architecture
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultTextAlignment center
+skinparam packageStyle rectangle
+
+actor "Arrow Client\n(PyArrow / Rust / JVM)" as Client
+
+node "Iskander Process" as Process {
+  package "Inbound Adapter\nRust Server\niskander-server" as RustServer {
+    component "tonic gRPC\nArrow Flight Service" as FlightService
+    component "Flight Frontend" as FlightFrontend
+    component "FlightData Decoder\nArrow IPC -> RecordBatch" as Decoder
+    component "FlightData Encoder\nRecordBatch -> Arrow IPC" as Encoder
+    component "BatchScheduler" as Scheduler
+    component "JSONL MetricsSink\noptional" as Metrics
+  }
+
+  package "Inner Hexagon\niskander-core" as Core {
+    package "domain\npure contracts" as Domain {
+      component "ModelSchema" as ModelSchema
+      component "Arrow Schema Contract\ninput/output Schema" as ArrowContract
+      component "SecurityLimits" as Limits
+      component "Typed InferenceError" as Errors
+      component "InferenceRequest /\nInferenceResponse" as RequestResponse
+    }
+    package "ports\nadapter-facing traits" as Ports {
+      component "InferenceBackend trait" as BackendTrait
+      component "MetricsSink trait" as MetricsPort
+    }
+    package "application\nuse-case services" as Application {
+      component "CompiledSchemaValidator" as Validator
+      component "BackendRegistry" as Registry
+      component "AppConfig / ModelConfig" as AppConfig
+    }
+  }
+
+  package "Outbound Adapter\nRuntime Backends\niskander-backends" as Backends {
+    component "ONNX Backend" as OnnxBackend
+    component "ONNX ExecutionPlan" as OnnxPlan
+    component "SafeTensors\nartifact loader" as SafeTensors
+    component "Torch Worker\nexternal stub" as TorchWorker
+  }
+
+  database "ONNX Runtime\nORT Session + EPs\nCPU/CUDA/CoreML/etc." as ORT
+}
+
+artifact "model.onnx" as OnnxFile
+artifact "schema sidecar\n*.arrow.toml\n(optional override)" as Sidecar
+
+Client --> FlightService : Arrow Flight\nDoExchange / GetSchema
+FlightService --> FlightFrontend
+FlightFrontend --> Decoder : decode FlightData
+Decoder --> Validator : RecordBatch
+Validator --> RequestResponse
+Validator --> Limits
+Validator --> ModelSchema
+Scheduler --> Registry
+Registry --> BackendTrait
+BackendTrait <|.. OnnxBackend
+BackendTrait <|.. TorchWorker
+OnnxBackend --> OnnxPlan
+OnnxBackend --> ORT : spawn_blocking\nRunOptions
+OnnxPlan --> ArrowContract
+OnnxFile --> OnnxBackend
+Sidecar --> ModelSchema
+OnnxBackend --> Encoder : output RecordBatch
+Encoder --> FlightService : FlightData stream
+FlightService --> Client : Arrow RecordBatch response
+Scheduler --> MetricsPort : inference event
+MetricsPort <|.. Metrics
+Errors ..> FlightFrontend : mapped to gRPC Status
+SafeTensors ..> Registry : metadata backend\nnot compute runtime
+
+note right of PyControl
+Python is startup/control-plane only.
+It is not on the request hot path.
+end note
+
+note bottom of Core
+Dependency rule:
+adapters -> application -> domain
+adapters -> ports
+
+domain does not depend on Flight,
+ORT, filesystem layout,
+or Tokio networking.
+end note
+
+note bottom of ORT
+ORT owns graph execution,
+provider optimization, and device work.
+Iskander owns Arrow Flight,
+schema validation, scheduling, and
+Arrow/tensor boundary handling.
+end note
+
+@enduml

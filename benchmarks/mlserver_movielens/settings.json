@@ -1,0 +1,7 @@
+{
+  "host": "0.0.0.0",
+  "http_port": 8080,
+  "grpc_port": 8081,
+  "debug": false,
+  "parallel_workers": 0
+}

@@ -1,6 +1,0 @@
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-
-RUN uv tool install --python 3.12 mlserver==1.7.1 --with 'onnxruntime>=1.18' --with 'numpy>=2'
-
-ENV PATH="/root/.local/bin:${PATH}"
-ENTRYPOINT ["mlserver"]

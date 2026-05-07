@@ -1,0 +1,20 @@
+{
+  "artifacts": {
+    "onnx": "two_tower.onnx",
+    "vocab": "vocab.json"
+  },
+  "embedding_dim": 32,
+  "hidden_dim": 64,
+  "inputs": [
+    "user_id",
+    "movie_id"
+  ],
+  "model_type": "two_tower",
+  "num_movies": 6298,
+  "num_users": 609,
+  "outputs": [
+    "score",
+    "user_embedding",
+    "movie_embedding"
+  ]
+}

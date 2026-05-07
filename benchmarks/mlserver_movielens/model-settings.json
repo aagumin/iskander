@@ -1,0 +1,14 @@
+{
+  "name": "movielens-two-tower",
+  "implementation": "benchmarks.mlserver_movielens.runtime.MovieLensTwoTowerRuntime",
+  "parameters": {
+    "uri": "../../devmodels/movielens_two_tower/artifacts/two_tower.onnx",
+    "extra": {
+      "intra_op_num_threads": 4,
+      "inter_op_num_threads": 1,
+      "optimization_level": "level3",
+      "parallel_execution": false,
+      "memory_pattern": true
+    }
+  }
+}

@@ -38,12 +38,13 @@ env/
 *.pkl
 *.pickle
 
-# Keep Arrow schema manifests for generated benchmark models.
-!benchmarks/onnx-serving/models/*.arrow.toml
-
 # Benchmark generated artifacts
-/benchmarks/onnx-serving/model-repository/
-/benchmarks/onnx-serving/results/
+/benchmarks/privacy-filter/iskander-*.toml
+/benchmarks/privacy-filter/models/*.arrow.toml
+/benchmarks/privacy-filter/models/*.onnx_data*
+/benchmarks/privacy-filter/model-repository/
+/benchmarks/privacy-filter/mlserver/privacy-filter/
+/benchmarks/privacy-filter/results/
 profile.json
 profile.json.gz
 *.sample.txt

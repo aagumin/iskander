@@ -10,16 +10,14 @@ max_string_bytes = 16777216
 max_nested_depth = 8
 request_timeout_ms = 30000
 
-# ONNX Runtime example:
+# ONNX Runtime example (MovieLens two-tower from devmodels):
 # [[models]]
-# name = "onnx-scoring"
+# name = "movielens-two-tower"
 # backend = "onnx"
-# path = "models/scoring.onnx"
-# schema_path = "models/scoring.arrow.toml"
+# path = "devmodels/movielens_two_tower/artifacts/two_tower.onnx"
 # execution_providers = ["cpu"]
 # intra_threads = 4
 # inter_threads = 1
 # optimization_level = "level3"
 # parallel_execution = false
 # memory_pattern = true
-# fixed_sequence_length = 128

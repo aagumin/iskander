@@ -1,0 +1,21 @@
+{
+  "batch_size": 512,
+  "dataset": "ml-latest-small",
+  "embedding_dim": 32,
+  "epoch_losses": [
+    0.6759228458174859,
+    0.6100707784362563,
+    0.5662085247609094,
+    0.5450088984242876
+  ],
+  "epochs": 4,
+  "hidden_dim": 64,
+  "negatives_per_positive": 1,
+  "onnx_verification": {
+    "movie_embedding_max_abs_diff": 2.384185791015625e-07,
+    "score_max_abs_diff": 3.8743019104003906e-07,
+    "user_embedding_max_abs_diff": 5.960464477539063e-08
+  },
+  "positive_rows": 48580,
+  "training_examples": 97160
+}

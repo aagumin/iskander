@@ -10,7 +10,6 @@ members = [
     "crates/iskander-core",
     "crates/iskander-backends",
     "crates/iskander-server",
-    "crates/iskander-client",
 ]
 resolver = "2"
 

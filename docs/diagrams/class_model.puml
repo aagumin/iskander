@@ -1,0 +1,322 @@
+@startuml
+title Iskander Core Class and Interface Model
+
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam classFontStyle bold
+skinparam packageStyle rectangle
+hide empty members
+
+package "iskander-core::domain" as Domain {
+  enum BackendKind {
+    Onnx
+    SafeTensors
+    TorchWorker
+  }
+
+  enum TensorDType {
+    F32
+    F64
+    I32
+    I64
+    U8
+    Bool
+    Utf8
+  }
+
+  class ModelInputSpec {
+    +name: String
+    +dtype: TensorDType
+    +shape: Vec<i64>
+    +required: bool
+  }
+
+  class ModelOutputSpec {
+    +name: String
+    +dtype: TensorDType
+    +shape: Vec<i64>
+  }
+
+  class ModelSchema {
+    +model_name: String
+    +version: Option<String>
+    +inputs: Vec<ModelInputSpec>
+    +outputs: Vec<ModelOutputSpec>
+    +from_manifest_toml(contents): Result<ModelSchema, InferenceError>
+    +from_arrow_schemas(model_name, version, input_schema, output_schema): Result<ModelSchema, InferenceError>
+    +input_arrow_schema(): Result<arrow_schema::Schema, InferenceError>
+    +output_arrow_schema(): Result<arrow_schema::Schema, InferenceError>
+  }
+
+  class InferenceRequest {
+    +model_name: String
+    +batch: RecordBatch
+    +request_id: Option<String>
+    +scheduler_wait_timeout_ms: Option<u64>
+  }
+
+  class InferenceResponse {
+    +batch: RecordBatch
+    +request_id: Option<String>
+  }
+
+  class SecurityLimits {
+    +max_batch_rows: usize
+    +max_batch_bytes: usize
+    +max_columns: usize
+    +max_string_bytes: usize
+    +max_nested_depth: usize
+    +request_timeout_ms: u64
+  }
+
+  enum InferenceError {
+    Schema(String)
+    Limit(String)
+    Backend(String)
+    ModelNotFound(String)
+    UnsupportedBackend(String)
+    Internal(String)
+  }
+}
+
+package "iskander-core::ports" as Ports {
+  interface InferenceBackend {
+    +kind(): BackendKind
+    +name(): &str
+    +schema(): &ModelSchema
+    +infer(request): Future<Result<InferenceResponse, InferenceError>>
+  }
+
+  interface MetricsSink {
+    +record_inference(event: InferenceMetric)
+  }
+
+  enum InferenceOutcome {
+    Success
+    Failure
+  }
+
+  enum InferenceMetricErrorKind {
+    Schema
+    Limit
+    Backend
+    ModelNotFound
+    UnsupportedBackend
+    Internal
+    Timeout
+  }
+
+  class InferenceMetric {
+    +request_id: Option<String>
+    +model_name: String
+    +backend_name: String
+    +batch_rows: usize
+    +batch_columns: usize
+    +estimated_batch_bytes: usize
+    +validation_duration_ms: u64
+    +validation_duration_us: u64
+    +inference_duration_ms: u64
+    +inference_duration_us: u64
+    +outcome: InferenceOutcome
+    +error_kind: Option<InferenceMetricErrorKind>
+  }
+
+  class NoopMetricsSink {
+    +record_inference(event)
+  }
+}
+
+package "iskander-core::application" as Application {
+  class AppConfig {
+    +server: ServerConfig
+    +security: SecurityLimits
+    +models: Vec<ModelConfig>
+  }
+
+  class ServerConfig {
+    +host: String
+    +port: u16
+  }
+
+  class ModelConfig {
+    +name: String
+    +backend: String
+    +path: String
+    +schema_path: Option<String>
+    +execution_providers: Vec<String>
+    +intra_threads: Option<usize>
+    +inter_threads: Option<usize>
+    +optimization_level: Option<String>
+    +parallel_execution: Option<bool>
+    +memory_pattern: Option<bool>
+    +fixed_sequence_length: Option<i64>
+    +input_schema_ipc: Option<Vec<u8>>
+    +output_schema_ipc: Option<Vec<u8>>
+  }
+
+  class BackendRegistry {
+    -backends: HashMap<String, Arc<dyn InferenceBackend>>
+    +new(): BackendRegistry
+    +register(backend): Result<(), InferenceError>
+    +get(model_name): Result<Arc<dyn InferenceBackend>, InferenceError>
+    +list_models(): Vec<String>
+    +is_empty(): bool
+  }
+
+  class SchemaValidator {
+    -compiled: CompiledSchemaValidator
+    +new(model_schema, limits): SchemaValidator
+    +validate(batch): Result<(), InferenceError>
+  }
+
+  class CompiledSchemaValidator {
+    +model_schema: ModelSchema
+    +limits: SecurityLimits
+    -required_inputs: Vec<String>
+    -input_by_name: HashMap<String, ModelInputSpec>
+    -input_names: HashSet<String>
+    +new(model_schema, limits): CompiledSchemaValidator
+    +validate(batch): Result<(), InferenceError>
+  }
+}
+
+package "iskander-server" as Server {
+  class BatchScheduler {
+    -backend_registry: Arc<BackendRegistry>
+    -limits: SecurityLimits
+    -metrics: Arc<dyn MetricsSink>
+    -validators: RwLock<HashMap<String, Arc<CompiledSchemaValidator>>>
+    +new(registry, limits): BatchScheduler
+    +with_metrics(registry, limits, metrics): BatchScheduler
+    +infer(request): Future<Result<InferenceResponse, InferenceError>>
+    +model_schema(model_name): Result<ModelSchema, InferenceError>
+  }
+}
+
+package "iskander-backends::onnx" as Onnx {
+  class OnnxBackendOptions {
+    +model_path: String
+    +execution_providers: Vec<String>
+    +intra_threads: Option<usize>
+    +inter_threads: Option<usize>
+    +optimization_level: OnnxOptimizationLevel
+    +parallel_execution: bool
+    +memory_pattern: bool
+    +fixed_sequence_length: Option<i64>
+    +schema_override: Option<ModelSchema>
+  }
+
+  enum OnnxOptimizationLevel {
+    Disable
+    Level1
+    Level2
+    Level3
+  }
+
+  class OnnxBackend {
+    -schema: ModelSchema
+    -plan: OnnxExecutionPlan
+    -session: Arc<Mutex<ort::Session>>
+    +from_options(model_name, options): Result<OnnxBackend, InferenceError>
+    +infer(request): Future<Result<InferenceResponse, InferenceError>>
+  }
+
+  class OnnxExecutionPlan {
+    -inputs: Vec<OnnxInputPlan>
+    -outputs: Vec<OnnxOutputPlan>
+    -output_schema: Arc<arrow_schema::Schema>
+    +compile(schema): Result<OnnxExecutionPlan, InferenceError>
+  }
+
+  class OnnxInputPlan {
+    -name: String
+    -dtype: TensorDType
+    -preferred_column_index: usize
+    -spec: ModelInputSpec
+  }
+
+  class OnnxOutputPlan {
+    -name: String
+    -spec: ModelOutputSpec
+    -per_row_elements: usize
+  }
+}
+
+package "iskander-backends stubs / artifacts" as OtherBackends {
+  class SafeTensorsBackend
+  class TorchWorkerBackend
+  class SafeTensorArtifact
+}
+
+ModelSchema "1" *-- "0..*" ModelInputSpec
+ModelSchema "1" *-- "0..*" ModelOutputSpec
+ModelInputSpec --> TensorDType
+ModelOutputSpec --> TensorDType
+ModelSchema ..> InferenceError
+ModelSchema ..> "arrow_schema::Schema"
+
+InferenceBackend --> BackendKind
+InferenceBackend --> ModelSchema
+InferenceBackend --> InferenceRequest
+InferenceBackend --> InferenceResponse
+InferenceBackend ..> InferenceError
+
+MetricsSink --> InferenceMetric
+InferenceMetric --> InferenceOutcome
+InferenceMetric --> InferenceMetricErrorKind
+NoopMetricsSink ..|> MetricsSink
+
+AppConfig *-- ServerConfig
+AppConfig *-- SecurityLimits
+AppConfig "1" *-- "0..*" ModelConfig
+
+BackendRegistry o-- InferenceBackend : Arc<dyn>
+BackendRegistry ..> InferenceError
+
+SchemaValidator *-- CompiledSchemaValidator
+CompiledSchemaValidator --> ModelSchema
+CompiledSchemaValidator --> SecurityLimits
+CompiledSchemaValidator --> ModelInputSpec
+CompiledSchemaValidator ..> InferenceError
+
+BatchScheduler --> BackendRegistry
+BatchScheduler --> SecurityLimits
+BatchScheduler --> MetricsSink
+BatchScheduler --> CompiledSchemaValidator
+BatchScheduler --> InferenceRequest
+BatchScheduler --> InferenceResponse
+
+OnnxBackend ..|> InferenceBackend
+OnnxBackend *-- ModelSchema
+OnnxBackend *-- OnnxExecutionPlan
+OnnxBackend --> OnnxBackendOptions
+OnnxBackendOptions --> OnnxOptimizationLevel
+OnnxBackendOptions --> ModelSchema : schema_override
+OnnxExecutionPlan "1" *-- "0..*" OnnxInputPlan
+OnnxExecutionPlan "1" *-- "0..*" OnnxOutputPlan
+OnnxExecutionPlan ..> ModelSchema
+OnnxInputPlan --> ModelInputSpec
+OnnxOutputPlan --> ModelOutputSpec
+OnnxInputPlan --> TensorDType
+
+SafeTensorsBackend ..|> InferenceBackend
+TorchWorkerBackend ..|> InferenceBackend
+SafeTensorsBackend --> SafeTensorArtifact
+
+note bottom of Ports
+Ports are owned by iskander-core.
+Transport and runtime adapters implement these traits.
+end note
+
+note bottom of Application
+Application services use domain types and ports.
+They do not depend on tonic, ORT, or Arrow Flight.
+end note
+
+note right of OnnxBackend
+ONNX Runtime execution is isolated behind
+InferenceBackend. The async boundary uses
+spawn_blocking for synchronous ORT calls.
+end note
+
+@enduml

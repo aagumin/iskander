@@ -7,11 +7,11 @@ use arrow_array::{ArrayRef, FixedSizeListArray, Float32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use iskander_core::{
-    BackendKind, BackendRegistry, InferenceBackend, InferenceError, InferenceMetric,
-    InferenceMetricErrorKind, InferenceOutcome, InferenceRequest, InferenceResponse, MetricsSink,
-    ModelInputSpec, ModelOutputSpec, ModelSchema, SecurityLimits, TensorDType,
+    BackendKind, BackendRegistry, InferenceBackend, InferenceEngine, InferenceError,
+    InferenceMetric, InferenceMetricErrorKind, InferenceOutcome, InferenceRequest,
+    InferenceResponse, MetricsSink, ModelInputSpec, ModelOutputSpec, ModelSchema, SecurityLimits,
+    TensorDType,
 };
-use iskander_server::BatchScheduler;
 
 #[tokio::test]
 async fn scheduler_times_out_backend_future_that_yields() {
@@ -64,7 +64,7 @@ async fn scheduler_records_metrics_on_backend_error_and_timeout() {
             Duration::from_millis(200),
         )))
         .unwrap();
-    let scheduler = BatchScheduler::with_metrics(
+    let scheduler = InferenceEngine::with_metrics(
         Arc::new(registry),
         SecurityLimits {
             request_timeout_ms: 20,
@@ -106,10 +106,10 @@ async fn scheduler_records_metrics_on_backend_error_and_timeout() {
     );
 }
 
-fn scheduler_for(backend: impl InferenceBackend, timeout_ms: u64) -> BatchScheduler {
+fn scheduler_for(backend: impl InferenceBackend, timeout_ms: u64) -> InferenceEngine {
     let mut registry = BackendRegistry::new();
     registry.register(Arc::new(backend)).unwrap();
-    BatchScheduler::new(
+    InferenceEngine::new(
         Arc::new(registry),
         SecurityLimits {
             request_timeout_ms: timeout_ms,

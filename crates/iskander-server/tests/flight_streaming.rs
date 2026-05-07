@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    atomic::AtomicU64,
+    Arc,
+};
 
 use arrow_array::{ArrayRef, Float32Array, RecordBatch, StringArray};
 use arrow_flight::{
@@ -12,10 +15,11 @@ use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt};
 use iskander_core::{
-    BackendKind, BackendRegistry, InferenceBackend, InferenceError, InferenceRequest,
-    InferenceResponse, ModelInputSpec, ModelOutputSpec, ModelSchema, SecurityLimits, TensorDType,
+    BackendKind, BackendRegistry, InferenceBackend, InferenceEngine, InferenceError,
+    InferenceRequest, InferenceResponse, ModelInputSpec, ModelOutputSpec, ModelSchema,
+    SecurityLimits, TensorDType,
 };
-use iskander_server::{flight::exchange_response_stream, BatchScheduler};
+use iskander_server::flight::exchange_response_stream;
 use tonic::{Code, Request};
 
 const MODEL: &str = "test-model";
@@ -28,7 +32,11 @@ async fn do_exchange_streams_multiple_batches_with_one_output_schema() {
     let input = encode_input(MODEL, vec![batch1, batch2]).await;
 
     let output =
-        exchange_response_stream(futures::stream::iter(input.into_iter().map(Ok)), scheduler)
+        exchange_response_stream(
+            futures::stream::iter(input.into_iter().map(Ok)),
+            scheduler,
+            Arc::new(AtomicU64::new(1)),
+        )
             .try_collect::<Vec<_>>()
             .await
             .expect("exchange succeeds");
@@ -56,7 +64,11 @@ async fn do_exchange_accepts_descriptor_only_prelude_from_pyarrow() {
     input.extend(encode_input_without_descriptor(vec![batch]).await);
 
     let output =
-        exchange_response_stream(futures::stream::iter(input.into_iter().map(Ok)), scheduler)
+        exchange_response_stream(
+            futures::stream::iter(input.into_iter().map(Ok)),
+            scheduler,
+            Arc::new(AtomicU64::new(1)),
+        )
             .try_collect::<Vec<_>>()
             .await
             .expect("exchange succeeds");
@@ -71,7 +83,11 @@ async fn do_exchange_accepts_repeated_same_descriptor_in_stream() {
     input.extend(encode_input_without_descriptor(vec![input_batch("a", 1.0)]).await);
 
     let output =
-        exchange_response_stream(futures::stream::iter(input.into_iter().map(Ok)), scheduler)
+        exchange_response_stream(
+            futures::stream::iter(input.into_iter().map(Ok)),
+            scheduler,
+            Arc::new(AtomicU64::new(1)),
+        )
             .try_collect::<Vec<_>>()
             .await
             .expect("exchange succeeds");
@@ -84,7 +100,11 @@ async fn do_exchange_rejects_stream_without_descriptor() {
     let scheduler = test_scheduler();
     let input = encode_input_without_descriptor(vec![input_batch("a", 1.0)]).await;
 
-    let err = exchange_response_stream(futures::stream::iter(input.into_iter().map(Ok)), scheduler)
+    let err = exchange_response_stream(
+        futures::stream::iter(input.into_iter().map(Ok)),
+        scheduler,
+        Arc::new(AtomicU64::new(1)),
+    )
         .try_collect::<Vec<_>>()
         .await
         .expect_err("missing descriptor should fail");
@@ -101,7 +121,11 @@ async fn do_exchange_rejects_changed_model_descriptor_in_stream() {
     let mut input = vec![descriptor_only(MODEL), descriptor_only("other-model")];
     input.extend(encode_input_without_descriptor(vec![input_batch("a", 1.0)]).await);
 
-    let err = exchange_response_stream(futures::stream::iter(input.into_iter().map(Ok)), scheduler)
+    let err = exchange_response_stream(
+        futures::stream::iter(input.into_iter().map(Ok)),
+        scheduler,
+        Arc::new(AtomicU64::new(1)),
+    )
         .try_collect::<Vec<_>>()
         .await
         .expect_err("changed descriptor should fail");
@@ -171,12 +195,12 @@ async fn get_schema_returns_not_found_for_unknown_model() {
     assert_eq!(err.code(), Code::NotFound);
 }
 
-fn test_scheduler() -> Arc<BatchScheduler> {
+fn test_scheduler() -> Arc<InferenceEngine> {
     let mut registry = BackendRegistry::new();
     registry
         .register(Arc::new(TestBackend::new(MODEL)))
         .unwrap();
-    Arc::new(BatchScheduler::new(
+    Arc::new(InferenceEngine::new(
         Arc::new(registry),
         SecurityLimits::default(),
     ))

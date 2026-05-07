@@ -910,20 +910,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iskander-client"
-version = "0.1.0"
-dependencies = [
- "arrow-array",
- "arrow-flight",
- "arrow-ipc",
- "arrow-schema",
- "clap",
- "futures",
- "tokio",
- "tonic",
-]
-
-[[package]]
 name = "iskander-core"
 version = "0.1.0"
 dependencies = [
@@ -932,6 +918,7 @@ dependencies = [
  "async-trait",
  "serde",
  "thiserror",
+ "tokio",
  "toml",
  "tracing",
 ]

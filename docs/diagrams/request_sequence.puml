@@ -1,0 +1,90 @@
+@startuml
+title Inference Request Sequence - Arrow Flight DoExchange
+
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+hide footbox
+
+actor Client
+participant "FlightClient" as FlightClient
+box "Inbound Adapter: iskander-server"
+participant "InferenceFlightService" as FlightService
+participant "FlightDataDecoder\nArrow IPC" as Decoder
+participant "FlightDataEncoder\nArrow IPC" as Encoder
+end box
+
+box "Application: iskander-core::application"
+participant "BatchScheduler\n(server orchestration)" as Scheduler
+participant "BackendRegistry" as Registry
+participant "CompiledSchemaValidator" as Validator
+end box
+
+box "Ports: iskander-core::ports"
+participant "InferenceBackend\ntrait object" as BackendPort
+participant "MetricsSink" as Metrics
+end box
+
+box "Outbound Adapter: iskander-backends::onnx"
+participant "ONNX Backend" as OnnxBackend
+participant "Tokio blocking pool" as BlockingPool
+participant "ONNX Runtime Session" as ORT
+end box
+
+Client -> FlightClient : do_exchange(FlightDescriptor.for_path(model))
+FlightClient -> FlightService : open bidirectional Flight stream
+
+FlightClient -> FlightService : FlightData schema + app metadata
+FlightService -> FlightService : resolve model_name from descriptor/metadata
+FlightService -> Decoder : initialize decoder with schema
+
+loop one or more RecordBatch values on the stream
+  FlightClient -> FlightService : FlightData record batch
+  FlightService -> Decoder : decode_batch(flight_data)
+  Decoder --> FlightService : RecordBatch
+
+  FlightService -> Scheduler : infer(model_name, RecordBatch, request_id)
+  Scheduler -> Registry : get(model_name)
+  Registry --> Scheduler : Arc<dyn InferenceBackend>
+  Scheduler -> BackendPort : dispatch through port
+
+  Scheduler -> Validator : validate(RecordBatch)
+  Validator -> Validator : check required columns
+  Validator -> Validator : check unknown columns and dtypes
+  Validator -> Validator : check row/byte/column/nested/string limits
+  Validator --> Scheduler : ok or typed InferenceError
+
+  alt validation or registry error
+    Scheduler -> Metrics : record failed inference event
+    Scheduler --> FlightService : InferenceError
+    FlightService --> FlightClient : gRPC Status\ninvalid_argument/not_found/resource_exhausted
+  else validation ok
+    BackendPort -> OnnxBackend : infer(InferenceRequest)
+    OnnxBackend -> BlockingPool : spawn_blocking(infer_blocking)
+    BlockingPool -> OnnxBackend : prepare Arrow -> ORT inputs
+    OnnxBackend -> ORT : create IoBinding
+    OnnxBackend -> ORT : bind borrowed/copy input tensors
+    OnnxBackend -> ORT : bind preallocated outputs
+    OnnxBackend -> ORT : run_binding_with_options(RunOptions)
+    note right of ORT
+      Scheduler wait timeout releases
+      the async path. ORT terminate()
+      is cooperative, not a hard kill.
+    end note
+    ORT --> OnnxBackend : output tensors
+    OnnxBackend -> OnnxBackend : materialize Arrow RecordBatch
+    OnnxBackend --> BackendPort : InferenceResponse
+    BackendPort --> Scheduler : InferenceResponse
+    Scheduler -> Metrics : record success event
+    Scheduler --> FlightService : output RecordBatch
+    FlightService -> Encoder : encode schema once if needed
+    FlightService -> Encoder : encode output batch
+    Encoder --> FlightService : FlightData response
+    FlightService --> FlightClient : FlightData response
+    FlightClient --> Client : pyarrow.Table / RecordBatch
+  end
+end
+
+FlightClient -> FlightService : done_writing()
+FlightService --> FlightClient : stream complete
+
+@enduml

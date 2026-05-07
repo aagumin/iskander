@@ -1,0 +1,67 @@
+@startuml
+title Iskander Startup Mechanism
+
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor #FFFFFF
+  BorderColor #333333
+}
+
+start
+
+partition "Inbound Adapter: iskander-server CLI" {
+  :cargo run -p iskander-server --features onnx\n-- --config config.toml;
+  :Read TOML AppConfig;
+  if (schema_path configured?) then (yes)
+    :Read *.arrow.toml manifest;
+  else (no)
+    :No schema override;
+  endif
+}
+
+:Initialize tracing;
+
+partition "Application: iskander-core::application" {
+  :build_registry(AppConfig);
+}
+
+repeat
+  :Parse backend kind;
+  if (backend == onnx?) then (yes)
+    partition "Outbound Adapter: iskander-backends::onnx" {
+      :Create ONNX Runtime Session builder;
+      :Apply execution providers,\nthreading, optimization, memory pattern;
+      :Load model.onnx;
+      if (schema override exists?) then (yes)
+        :Use inline IPC / TOML ModelSchema;
+      else (no)
+        :Discover input/output from ORT session;
+      endif
+      :Compile OnnxExecutionPlan;
+    }
+    note right
+      Precomputes:
+      - input names and column indexes
+      - dtype and fixed-list widths
+      - output Arrow schema
+      - output buffer plans
+    end note
+    partition "Port: InferenceBackend" {
+      :Register backend by model name;
+    }
+  else (unsupported/stub)
+    :Return typed UnsupportedBackend;
+    stop
+  endif
+repeat while (more models?) is (yes)
+
+partition "Ports and Adapters" {
+  :Create MetricsSink\nNoop or JSONL;
+  :Create BatchScheduler\nregistry + limits + metrics;
+  :Create InferenceFlightService;
+  :Start tonic Arrow Flight server\non host:port;
+}
+
+stop
+
+@enduml

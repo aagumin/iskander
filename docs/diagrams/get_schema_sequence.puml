@@ -1,0 +1,49 @@
+@startuml
+title Schema Discovery Sequence - Arrow Flight GetSchema
+
+skinparam shadowing false
+hide footbox
+
+actor Client
+participant "FlightClient" as FlightClient
+
+box "Inbound Adapter: iskander-server"
+participant "InferenceFlightService" as FlightService
+end box
+
+box "Application: iskander-core::application"
+participant "BatchScheduler" as Scheduler
+participant "BackendRegistry" as Registry
+end box
+
+box "Port: iskander-core::ports"
+participant "InferenceBackend" as Backend
+end box
+
+box "Domain: iskander-core::domain"
+participant "ModelSchema" as ModelSchema
+end box
+
+Client -> FlightClient : get_schema(FlightDescriptor.for_path(model, kind))
+FlightClient -> FlightService : GetSchema request
+FlightService -> FlightService : parse kind = input | output
+FlightService -> Scheduler : backend(model)
+Scheduler -> Registry : get(model)
+Registry --> Scheduler : backend or ModelNotFound
+
+alt unknown model
+  Scheduler --> FlightService : ModelNotFound
+  FlightService --> FlightClient : gRPC Status NOT_FOUND
+else invalid kind
+  FlightService --> FlightClient : gRPC Status INVALID_ARGUMENT
+else ok
+  Scheduler --> FlightService : backend
+  FlightService -> Backend : schema()
+  Backend --> FlightService : &ModelSchema
+  FlightService -> ModelSchema : input_arrow_schema()\nor output_arrow_schema()
+  ModelSchema --> FlightService : arrow_schema::Schema
+  FlightService --> FlightClient : Arrow IPC SchemaResult
+  FlightClient --> Client : pyarrow.Schema
+end
+
+@enduml

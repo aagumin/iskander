@@ -11,5 +11,6 @@ arrow-schema.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true

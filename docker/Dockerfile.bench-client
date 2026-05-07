@@ -1,5 +1,0 @@
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-WORKDIR /workspace
-COPY benchmarks ./benchmarks
-COPY examples ./examples
-ENTRYPOINT ["uv", "run"]
