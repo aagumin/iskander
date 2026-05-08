@@ -8,7 +8,11 @@ use tokio::sync::watch;
 use tonic::transport::Server;
 use tracing::{info, warn};
 
-use crate::{flight::InferenceFlightService, profiling::JsonlMetricsSink};
+use crate::{
+    flight::InferenceFlightService,
+    oip::{proto::grpc_inference_service_server::GrpcInferenceServiceServer, InferenceOipService},
+    profiling::JsonlMetricsSink,
+};
 
 const GRACEFUL_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
 
@@ -16,6 +20,7 @@ pub struct Iskander {
     addr: SocketAddr,
     scheduler: Arc<InferenceEngine>,
     flight_service: InferenceFlightService,
+    oip_service: InferenceOipService,
 }
 
 impl Iskander {
@@ -27,7 +32,9 @@ impl Iskander {
         let registry_config = config.clone();
         let registry = tokio::task::spawn_blocking(move || crate::build_registry(&registry_config))
             .await
-            .map_err(|err| InferenceError::Internal(format!("registry build task failed: {err}")))??;
+            .map_err(|err| {
+                InferenceError::Internal(format!("registry build task failed: {err}"))
+            })??;
         Self::from_config_with_registry(
             config,
             Arc::new(registry),
@@ -49,14 +56,16 @@ impl Iskander {
                     flush_every = profile_flush_every,
                     "writing inference profile events"
                 );
-                Arc::new(JsonlMetricsSink::with_flush_every(path, profile_flush_every).map_err(
-                    |err| {
-                        InferenceError::Internal(format!(
-                            "failed to initialize JSONL profile sink {}: {err}",
-                            path.display()
-                        ))
-                    },
-                )?) as Arc<dyn MetricsSink>
+                Arc::new(
+                    JsonlMetricsSink::with_flush_every(path, profile_flush_every).map_err(
+                        |err| {
+                            InferenceError::Internal(format!(
+                                "failed to initialize JSONL profile sink {}: {err}",
+                                path.display()
+                            ))
+                        },
+                    )?,
+                ) as Arc<dyn MetricsSink>
             }
             None => Arc::new(NoopMetricsSink) as Arc<dyn MetricsSink>,
         };
@@ -73,11 +82,13 @@ impl Iskander {
             .parse()
             .map_err(|err| InferenceError::Internal(format!("invalid server address: {err}")))?;
         let flight_service = InferenceFlightService::new(Arc::clone(&scheduler));
+        let oip_service = InferenceOipService::new(Arc::clone(&scheduler));
 
         Ok(Self {
             addr,
             scheduler,
             flight_service,
+            oip_service,
         })
     }
 
@@ -94,7 +105,8 @@ impl Iskander {
     }
 
     pub async fn serve(self) -> Result<(), InferenceError> {
-        self.serve_with_shutdown(crate::shutdown::shutdown_signal()).await
+        self.serve_with_shutdown(crate::shutdown::shutdown_signal())
+            .await
     }
 
     pub async fn serve_with_shutdown<S>(self, shutdown: S) -> Result<(), InferenceError>
@@ -118,6 +130,7 @@ impl Iskander {
         let mut server_task = tokio::spawn(async move {
             Server::builder()
                 .add_service(FlightServiceServer::new(self.flight_service))
+                .add_service(GrpcInferenceServiceServer::new(self.oip_service))
                 .serve_with_shutdown(self.addr, async move {
                     if *server_shutdown_rx.borrow() {
                         return;
@@ -132,7 +145,9 @@ impl Iskander {
                 let result = result.map_err(|err| {
                     InferenceError::Internal(format!("Flight server task failed: {err}"))
                 })?;
-                result.map_err(|err| InferenceError::Internal(format!("Flight server error: {err}")))?;
+                result.map_err(|err| {
+                    InferenceError::Internal(format!("Flight server error: {err:?}"))
+                })?;
             }
             changed = shutdown_rx.changed() => {
                 if changed.is_ok() && *shutdown_rx.borrow() {
@@ -151,7 +166,7 @@ impl Iskander {
                                 InferenceError::Internal(format!("Flight server task failed: {err}"))
                             })?;
                             result.map_err(|err| {
-                                InferenceError::Internal(format!("Flight server error: {err}"))
+                                InferenceError::Internal(format!("Flight server error: {err:?}"))
                             })?;
                         }
                         Err(_) => {

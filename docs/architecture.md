@@ -4,7 +4,7 @@ Diagram sources:
 
 - [architecture.puml](diagrams/architecture.puml) - full component architecture.
 - [structurizr/architecture.dsl](diagrams/structurizr/architecture.dsl) - Structurizr C4 version of the architecture diagram.
-- [class_model.puml](diagrams/class_model.puml) - Rust class and interface model for core contracts, scheduler, and backend adapters.
+- [class_model.puml](diagrams/class_model.puml) - Rust class and interface model for core contracts, `InferenceEngine`, and backend adapters.
 - [startup.puml](diagrams/startup.puml) - binary startup mechanism.
 - [request_sequence.puml](diagrams/request_sequence.puml) - `DoExchange` inference request sequence.
 - [get_schema_sequence.puml](diagrams/get_schema_sequence.puml) - schema discovery sequence.
@@ -26,7 +26,7 @@ Client
 
 The transport layer is isolated in `iskander-server`. It receives Flight payloads and turns them into Arrow `RecordBatch` values before inference logic starts.
 
-`iskander-core` owns the inner hexagon: domain contracts, application services, and ports. This keeps transport code and runtime-specific backend code out of the core.
+`iskander-core` owns the inner hexagon: domain contracts, inference services, and ports. This keeps transport code and runtime-specific backend code out of the core.
 
 ## Hexagonal Boundaries
 
@@ -54,14 +54,18 @@ application/
   schema.rs     SchemaValidator and CompiledSchemaValidator
   registry.rs   BackendRegistry
   inference.rs  InferenceEngine request validation + timeout + metrics
-  config.rs     AppConfig / ModelConfig / ServerConfig startup DTOs
+
+startup DTOs currently housed in core/
+  config.rs     AppConfig / ModelConfig / ServerConfig
 ```
 
 The core crate now exposes one public surface: the boundary modules above plus the root-level re-exports in `iskander_core`. Older compatibility shim modules were removed to keep the package surface compact.
 
+`config.rs` is intentionally called out separately because it is startup/config DTOs, not steady-state inference logic. It currently lives in `iskander-core::application`, but it should be treated as boundary-adjacent data shaping rather than a core use-case service.
+
 Adapters live outside the core:
 
-- `iskander-server`: Arrow Flight transport, CLI startup, scheduler orchestration, profiling sink, shutdown.
+- `iskander-server`: Arrow Flight transport, CLI startup, bootstrap/config loading, profiling sink, and shutdown.
 - `iskander-backends`: ONNX Runtime, SafeTensors artifact support, and external worker backend adapters.
 - `examples` and `benchmarks`: clients and UX validation.
 
@@ -135,7 +139,7 @@ shape = [128, 33]
 
 This keeps the serving contract explicit and stable. ONNX Runtime still owns model execution, hardware providers, graph optimization, and device transfers.
 
-`InferenceEngine` is intentionally simple in the MVP. One decoded batch maps to one backend call, validation runs before inference, and backend execution is wrapped in a scheduler wait timeout. For ONNX, the backend also passes a matching ORT `RunOptions::terminate()` timer into ONNX Runtime. Future work can add stream coalescing, dynamic batching, queues, priority, per-model concurrency, and backpressure without changing backend contracts.
+`InferenceEngine` is intentionally simple in the MVP. One decoded batch maps to one backend call, validation runs before inference, and backend execution is wrapped in an async wait timeout. For ONNX, the backend also passes a matching ORT `RunOptions::terminate()` timer into ONNX Runtime. Future work can add stream coalescing, dynamic batching, queues, priority, per-model concurrency, and backpressure without changing backend contracts.
 
 Backends live in `iskander-backends`. ONNX Runtime is the first real runtime backend and delegates hardware acceleration to ORT execution providers. SafeTensors is artifact metadata support, while Torch/Python models should run behind external worker processes.
 
@@ -143,4 +147,4 @@ Backends live in `iskander-backends`. ONNX Runtime is the first real runtime bac
 
 The binary config path is now the primary startup path. It reads TOML config, optional schema overrides, and ONNX model metadata, then builds the same `AppConfig`, `ModelSchema`, `BackendRegistry`, `InferenceEngine`, and Arrow Flight service.
 
-The inference request path stays in Rust after startup. The Flight layer decodes Arrow IPC payloads into `RecordBatch` values, the scheduler validates schema and limits, and the backend runs ONNX Runtime on Tokio's blocking pool. Responses are materialized as Arrow `RecordBatch` values and encoded back to FlightData. The request sequence diagram also shows the error path: registry, validation, limit, and backend failures are converted into typed `InferenceError` values and then mapped to gRPC statuses.
+The inference request path stays in Rust after startup. The Flight layer decodes Arrow IPC payloads into `RecordBatch` values, `InferenceEngine` validates schema and limits, and the backend runs ONNX Runtime on Tokio's blocking pool. Responses are materialized as Arrow `RecordBatch` values and encoded back to FlightData. The request sequence diagram also shows the error path: registry, validation, limit, and backend failures are converted into typed `InferenceError` values and then mapped to gRPC statuses.

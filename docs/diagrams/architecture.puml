@@ -14,7 +14,6 @@ node "Iskander Process" as Process {
     component "Flight Frontend" as FlightFrontend
     component "FlightData Decoder\nArrow IPC -> RecordBatch" as Decoder
     component "FlightData Encoder\nRecordBatch -> Arrow IPC" as Encoder
-    component "BatchScheduler" as Scheduler
     component "JSONL MetricsSink\noptional" as Metrics
   }
 
@@ -30,11 +29,12 @@ node "Iskander Process" as Process {
       component "InferenceBackend trait" as BackendTrait
       component "MetricsSink trait" as MetricsPort
     }
-    package "application\nuse-case services" as Application {
+    package "application\ninference services" as Application {
       component "CompiledSchemaValidator" as Validator
       component "BackendRegistry" as Registry
-      component "AppConfig / ModelConfig" as AppConfig
+      component "InferenceEngine" as Scheduler
     }
+    component "Startup DTOs\nAppConfig / ModelConfig" as AppConfig
   }
 
   package "Outbound Adapter\nRuntime Backends\niskander-backends" as Backends {
@@ -58,6 +58,7 @@ Validator --> RequestResponse
 Validator --> Limits
 Validator --> ModelSchema
 Scheduler --> Registry
+AppConfig ..> Registry : startup wiring
 Registry --> BackendTrait
 BackendTrait <|.. OnnxBackend
 BackendTrait <|.. TorchWorker
@@ -74,11 +75,6 @@ MetricsPort <|.. Metrics
 Errors ..> FlightFrontend : mapped to gRPC Status
 SafeTensors ..> Registry : metadata backend\nnot compute runtime
 
-note right of PyControl
-Python is startup/control-plane only.
-It is not on the request hot path.
-end note
-
 note bottom of Core
 Dependency rule:
 adapters -> application -> domain
@@ -87,6 +83,10 @@ adapters -> ports
 domain does not depend on Flight,
 ORT, filesystem layout,
 or Tokio networking.
+
+Startup DTOs currently live in core,
+but they are boundary-adjacent rather than
+steady-state inference services.
 end note
 
 note bottom of ORT

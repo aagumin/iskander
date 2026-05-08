@@ -1,7 +1,4 @@
-use std::sync::{
-    atomic::AtomicU64,
-    Arc,
-};
+use std::sync::{atomic::AtomicU64, Arc};
 
 use arrow_array::{ArrayRef, Float32Array, RecordBatch, StringArray};
 use arrow_flight::{
@@ -31,15 +28,14 @@ async fn do_exchange_streams_multiple_batches_with_one_output_schema() {
     let batch2 = input_batch("b", 2.0);
     let input = encode_input(MODEL, vec![batch1, batch2]).await;
 
-    let output =
-        exchange_response_stream(
-            futures::stream::iter(input.into_iter().map(Ok)),
-            scheduler,
-            Arc::new(AtomicU64::new(1)),
-        )
-            .try_collect::<Vec<_>>()
-            .await
-            .expect("exchange succeeds");
+    let output = exchange_response_stream(
+        futures::stream::iter(input.into_iter().map(Ok)),
+        scheduler,
+        Arc::new(AtomicU64::new(1)),
+    )
+    .try_collect::<Vec<_>>()
+    .await
+    .expect("exchange succeeds");
 
     let mut decoder = FlightDataDecoder::new(futures::stream::iter(output.into_iter().map(Ok)));
     let mut schemas = 0;
@@ -63,15 +59,14 @@ async fn do_exchange_accepts_descriptor_only_prelude_from_pyarrow() {
     let mut input = vec![descriptor_only(MODEL)];
     input.extend(encode_input_without_descriptor(vec![batch]).await);
 
-    let output =
-        exchange_response_stream(
-            futures::stream::iter(input.into_iter().map(Ok)),
-            scheduler,
-            Arc::new(AtomicU64::new(1)),
-        )
-            .try_collect::<Vec<_>>()
-            .await
-            .expect("exchange succeeds");
+    let output = exchange_response_stream(
+        futures::stream::iter(input.into_iter().map(Ok)),
+        scheduler,
+        Arc::new(AtomicU64::new(1)),
+    )
+    .try_collect::<Vec<_>>()
+    .await
+    .expect("exchange succeeds");
 
     assert_eq!(decoded_output_rows(output).await, vec![1]);
 }
@@ -82,15 +77,14 @@ async fn do_exchange_accepts_repeated_same_descriptor_in_stream() {
     let mut input = vec![descriptor_only(MODEL), descriptor_only(MODEL)];
     input.extend(encode_input_without_descriptor(vec![input_batch("a", 1.0)]).await);
 
-    let output =
-        exchange_response_stream(
-            futures::stream::iter(input.into_iter().map(Ok)),
-            scheduler,
-            Arc::new(AtomicU64::new(1)),
-        )
-            .try_collect::<Vec<_>>()
-            .await
-            .expect("exchange succeeds");
+    let output = exchange_response_stream(
+        futures::stream::iter(input.into_iter().map(Ok)),
+        scheduler,
+        Arc::new(AtomicU64::new(1)),
+    )
+    .try_collect::<Vec<_>>()
+    .await
+    .expect("exchange succeeds");
 
     assert_eq!(decoded_output_rows(output).await, vec![1]);
 }
@@ -105,9 +99,9 @@ async fn do_exchange_rejects_stream_without_descriptor() {
         scheduler,
         Arc::new(AtomicU64::new(1)),
     )
-        .try_collect::<Vec<_>>()
-        .await
-        .expect_err("missing descriptor should fail");
+    .try_collect::<Vec<_>>()
+    .await
+    .expect_err("missing descriptor should fail");
 
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err
@@ -126,9 +120,9 @@ async fn do_exchange_rejects_changed_model_descriptor_in_stream() {
         scheduler,
         Arc::new(AtomicU64::new(1)),
     )
-        .try_collect::<Vec<_>>()
-        .await
-        .expect_err("changed descriptor should fail");
+    .try_collect::<Vec<_>>()
+    .await
+    .expect_err("changed descriptor should fail");
 
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("model descriptor changed"));

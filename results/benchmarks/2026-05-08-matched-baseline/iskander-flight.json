@@ -1,0 +1,26 @@
+{
+  "request_type": "arrow-flight",
+  "name": "do_exchange:movielens-two-tower:rows=128",
+  "total_requests": 270000,
+  "failed_requests": 0,
+  "dropped_requests": 0,
+  "duration_seconds": 90.0,
+  "latency_us": {
+    "min": 394,
+    "p50": 709,
+    "p95": 1181,
+    "p99": 3427,
+    "p999": 8746,
+    "max": 25885,
+    "avg": 815.2505666666667
+  },
+  "rows_per_sec": 384000.0,
+  "req_per_sec": 3000.0,
+  "request_bytes_per_sec": 7725000.0,
+  "response_bytes_per_sec": 105945000.0,
+  "totals": {
+    "rows": 34560000,
+    "request_bytes": 695250000,
+    "response_bytes": 9535050000
+  }
+}

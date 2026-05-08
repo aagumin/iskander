@@ -12,7 +12,7 @@ participant "InferenceFlightService" as FlightService
 end box
 
 box "Application: iskander-core::application"
-participant "BatchScheduler" as Scheduler
+participant "InferenceEngine" as Scheduler
 participant "BackendRegistry" as Registry
 end box
 

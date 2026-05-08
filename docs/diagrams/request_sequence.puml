@@ -14,7 +14,7 @@ participant "FlightDataEncoder\nArrow IPC" as Encoder
 end box
 
 box "Application: iskander-core::application"
-participant "BatchScheduler\n(server orchestration)" as Scheduler
+participant "InferenceEngine" as Scheduler
 participant "BackendRegistry" as Registry
 participant "CompiledSchemaValidator" as Validator
 end box

@@ -127,6 +127,7 @@ package "iskander-core::ports" as Ports {
 }
 
 package "iskander-core::application" as Application {
+  package "startup DTOs" as StartupConfig {
   class AppConfig {
     +server: ServerConfig
     +security: SecurityLimits
@@ -153,7 +154,9 @@ package "iskander-core::application" as Application {
     +input_schema_ipc: Option<Vec<u8>>
     +output_schema_ipc: Option<Vec<u8>>
   }
+  }
 
+  package "inference services" as InferenceServices {
   class BackendRegistry {
     -backends: HashMap<String, Arc<dyn InferenceBackend>>
     +new(): BackendRegistry
@@ -178,18 +181,17 @@ package "iskander-core::application" as Application {
     +new(model_schema, limits): CompiledSchemaValidator
     +validate(batch): Result<(), InferenceError>
   }
-}
 
-package "iskander-server" as Server {
-  class BatchScheduler {
+  class InferenceEngine {
     -backend_registry: Arc<BackendRegistry>
     -limits: SecurityLimits
     -metrics: Arc<dyn MetricsSink>
     -validators: RwLock<HashMap<String, Arc<CompiledSchemaValidator>>>
-    +new(registry, limits): BatchScheduler
-    +with_metrics(registry, limits, metrics): BatchScheduler
+    +new(registry, limits): InferenceEngine
+    +with_metrics(registry, limits, metrics): InferenceEngine
     +infer(request): Future<Result<InferenceResponse, InferenceError>>
     +model_schema(model_name): Result<ModelSchema, InferenceError>
+  }
   }
 }
 
@@ -269,6 +271,7 @@ NoopMetricsSink ..|> MetricsSink
 AppConfig *-- ServerConfig
 AppConfig *-- SecurityLimits
 AppConfig "1" *-- "0..*" ModelConfig
+AppConfig ..> BackendRegistry : bootstrap data for wiring
 
 BackendRegistry o-- InferenceBackend : Arc<dyn>
 BackendRegistry ..> InferenceError
@@ -279,12 +282,12 @@ CompiledSchemaValidator --> SecurityLimits
 CompiledSchemaValidator --> ModelInputSpec
 CompiledSchemaValidator ..> InferenceError
 
-BatchScheduler --> BackendRegistry
-BatchScheduler --> SecurityLimits
-BatchScheduler --> MetricsSink
-BatchScheduler --> CompiledSchemaValidator
-BatchScheduler --> InferenceRequest
-BatchScheduler --> InferenceResponse
+InferenceEngine --> BackendRegistry
+InferenceEngine --> SecurityLimits
+InferenceEngine --> MetricsSink
+InferenceEngine --> CompiledSchemaValidator
+InferenceEngine --> InferenceRequest
+InferenceEngine --> InferenceResponse
 
 OnnxBackend ..|> InferenceBackend
 OnnxBackend *-- ModelSchema
@@ -309,8 +312,10 @@ Transport and runtime adapters implement these traits.
 end note
 
 note bottom of Application
-Application services use domain types and ports.
-They do not depend on tonic, ORT, or Arrow Flight.
+Inference services use domain types and ports.
+Startup DTOs are currently housed in the same crate,
+but they are bootstrap data rather than request-path logic.
+Neither layer depends on tonic, ORT, or Arrow Flight.
 end note
 
 note right of OnnxBackend

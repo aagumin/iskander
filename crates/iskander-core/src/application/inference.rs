@@ -10,8 +10,8 @@ use tracing::{debug, info_span, warn, Instrument};
 use crate::{
     application::CompiledSchemaValidator,
     domain::{
-        estimate_record_batch_bytes, InferenceError, InferenceRequest, InferenceResponse,
-        ModelSchema, SecurityLimits,
+        estimate_record_batch_bytes, BackendKind, InferenceError, InferenceRequest,
+        InferenceResponse, ModelSchema, SecurityLimits,
     },
     ports::{
         InferenceMetric, InferenceMetricErrorKind, InferenceOutcome, MetricsSink, NoopMetricsSink,
@@ -207,6 +207,10 @@ impl InferenceEngine {
 
     pub fn model_schema(&self, model_name: &str) -> Result<ModelSchema, InferenceError> {
         Ok(self.backend_registry.get(model_name)?.schema().clone())
+    }
+
+    pub fn backend_kind(&self, model_name: &str) -> Result<BackendKind, InferenceError> {
+        Ok(self.backend_registry.get(model_name)?.kind())
     }
 
     fn validator_for(

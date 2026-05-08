@@ -17,16 +17,16 @@ workspace "Iskander" "High-performance Arrow Flight inference ML server" {
                 flightFrontend = component "Flight Frontend" "Maps Flight descriptors, metadata, streams, and typed errors." "Rust"
                 decoder = component "FlightData Decoder" "Decodes Arrow IPC FlightData into RecordBatch values." "arrow-flight, arrow-ipc"
                 encoder = component "FlightData Encoder" "Encodes RecordBatch output back into FlightData." "arrow-flight, arrow-ipc"
-                scheduler = component "BatchScheduler" "One request batch scheduling, timeout wait boundary, tracing, and metrics emission." "Rust"
                 jsonlMetrics = component "JSONL MetricsSink" "Optional profiling sink for per-request timing events." "Rust"
             }
 
-            core = container "iskander-core" "Inner hexagon: pure domain contracts, use-case services, and adapter-facing ports." "Rust crate" {
+            core = container "iskander-core" "Inner hexagon: pure domain contracts, inference services, adapter-facing ports, and a small startup DTO layer currently still housed in core." "Rust crate" {
                 tags "Core"
 
                 domain = component "domain" "ModelSchema, Arrow schema contract, SecurityLimits, typed InferenceError, InferenceRequest, and InferenceResponse." "Rust"
                 ports = component "ports" "InferenceBackend and MetricsSink traits implemented by adapters." "Rust traits"
-                application = component "application" "CompiledSchemaValidator, BackendRegistry, AppConfig, and ModelConfig use-case services." "Rust"
+                application = component "application" "CompiledSchemaValidator, BackendRegistry, and InferenceEngine steady-state inference services." "Rust"
+                startupConfig = component "startup DTOs" "AppConfig, ModelConfig, and ServerConfig currently housed in core for bootstrap/config data shaping." "Rust"
             }
 
             backends = container "iskander-backends" "Outbound runtime adapters implementing inference and artifact loading." "Rust crate" {
@@ -45,14 +45,13 @@ workspace "Iskander" "High-performance Arrow Flight inference ML server" {
 
         iskander.server.flightService -> iskander.server.flightFrontend "Delegates Flight request handling"
         iskander.server.flightFrontend -> iskander.server.decoder "Decode FlightData"
-        iskander.server.decoder -> iskander.core.application "RecordBatch for validation and scheduling"
-        iskander.server.scheduler -> iskander.core.application "Runs inference use case"
-        iskander.server.scheduler -> iskander.core.ports "Dispatches through InferenceBackend and MetricsSink ports"
-        iskander.server.scheduler -> iskander.server.jsonlMetrics "Records optional profile events"
+        iskander.server.decoder -> iskander.core.application "RecordBatch for validation and inference orchestration"
+        iskander.core.application -> iskander.core.ports "Dispatches through InferenceBackend and MetricsSink ports"
+        iskander.core.application -> iskander.server.jsonlMetrics "Records optional profile events"
+        iskander.core.startupConfig -> iskander.core.application "Provides bootstrap-loaded configuration data"
         iskander.server.encoder -> arrowClient "FlightData response" "Arrow Flight gRPC"
 
         iskander.core.application -> iskander.core.domain "Uses domain contracts and typed errors"
-        iskander.core.application -> iskander.core.ports "Uses adapter-facing traits"
 
         iskander.backends.onnxBackend -> iskander.core.ports "Implements InferenceBackend"
         iskander.backends.safetensorsLoader -> iskander.core.ports "Implements artifact/backend extension points"

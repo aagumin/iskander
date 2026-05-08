@@ -21,7 +21,7 @@ partition "Inbound Adapter: iskander-server CLI" {
 
 :Initialize tracing;
 
-partition "Application: iskander-core::application" {
+partition "Bootstrap: iskander-server" {
   :build_registry(AppConfig);
 }
 
@@ -57,7 +57,7 @@ repeat while (more models?) is (yes)
 
 partition "Ports and Adapters" {
   :Create MetricsSink\nNoop or JSONL;
-  :Create BatchScheduler\nregistry + limits + metrics;
+  :Create InferenceEngine\nregistry + limits + metrics;
   :Create InferenceFlightService;
   :Start tonic Arrow Flight server\non host:port;
 }

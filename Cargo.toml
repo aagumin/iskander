@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [workspace]
 members = [
+    "crates/iskander-bench",
     "crates/iskander-core",
     "crates/iskander-backends",
     "crates/iskander-server",
@@ -26,7 +27,9 @@ arrow-ipc = "58.1.0"
 arrow-schema = "58.1.0"
 async-trait = "0.1"
 clap = { version = "4.5", features = ["derive", "env"] }
+csv = "1.4"
 futures = "0.3"
+prost = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -35,6 +38,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "tim
 tokio-stream = "0.1"
 toml = "0.9"
 tonic = "0.14"
+tonic-prost = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

@@ -1,0 +1,22 @@
+[server]
+host = "127.0.0.1"
+port = 50051
+
+[security]
+max_batch_rows = 65536
+max_batch_bytes = 134217728
+max_columns = 512
+max_string_bytes = 16777216
+max_nested_depth = 8
+request_timeout_ms = 30000
+
+[[models]]
+name = "movielens-two-tower"
+backend = "onnx"
+path = "devmodels/movielens_two_tower/artifacts/two_tower.onnx"
+execution_providers = ["cpu"]
+intra_threads = 4
+inter_threads = 1
+optimization_level = "level3"
+parallel_execution = false
+memory_pattern = true

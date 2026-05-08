@@ -1,0 +1,26 @@
+{
+  "request_type": "iskander-oip-grpc",
+  "name": "model_infer:movielens-two-tower:rows=128",
+  "total_requests": 270000,
+  "failed_requests": 0,
+  "dropped_requests": 0,
+  "duration_seconds": 90.0,
+  "latency_us": {
+    "min": 452,
+    "p50": 1125,
+    "p95": 3550,
+    "p99": 7698,
+    "p999": 16555,
+    "max": 33655,
+    "avg": 1535.802037037037
+  },
+  "rows_per_sec": 384000.0,
+  "req_per_sec": 3000.0,
+  "request_bytes_per_sec": 1337888.9,
+  "response_bytes_per_sec": 100223888.9,
+  "totals": {
+    "rows": 34560000,
+    "request_bytes": 120410001,
+    "response_bytes": 9020150001
+  }
+}

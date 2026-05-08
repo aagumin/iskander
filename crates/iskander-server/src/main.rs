@@ -29,8 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(path) => load_config(path),
             None => Ok(AppConfig::default()),
         }?;
-        let iskander = Iskander::from_config(config, args.profile_jsonl, args.profile_flush_every)
-            .await?;
+        let iskander =
+            Iskander::from_config(config, args.profile_jsonl, args.profile_flush_every).await?;
         iskander.serve().await
     });
     runtime.shutdown_timeout(Duration::from_secs(1));

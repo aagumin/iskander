@@ -32,19 +32,6 @@ The design keeps Arrow buffers as the transport and validation representation. I
 
 The current runtime is optimized for data-native batch and micro-batch inference. It is strongest when clients already hold Arrow-compatible columnar data and want Arrow-compatible results back. It is not optimized for single-row REST latency.
 
-## Architecture
-
-Detailed diagram sources are in [docs/diagrams](docs/diagrams):
-
-- [full architecture](docs/diagrams/architecture.puml)
-- [full architecture, Structurizr C4 DSL](docs/diagrams/structurizr/architecture.dsl)
-- [class and interface model](docs/diagrams/class_model.puml)
-- [startup mechanism](docs/diagrams/startup.puml)
-- [inference request sequence](docs/diagrams/request_sequence.puml)
-- [schema discovery sequence](docs/diagrams/get_schema_sequence.puml)
-
-Runtime composition is object-first: `Iskander` is the top-level runtime object. It composes config-derived registry wiring, `InferenceEngine` (core application use case), and the Arrow Flight transport adapter, then exposes `.serve()` / `.serve_with_shutdown(...)`.
-
 ## Quickstart
 
 Recommended quickstart (MovieLens two-tower model from `devmodels`):
@@ -76,15 +63,24 @@ parallel_execution = false
 memory_pattern = true
 ```
 
-For simple ONNX tensor models, Iskander infers the Arrow-facing `ModelSchema` directly from ONNX Runtime input/output metadata. Use `fixed_sequence_length` when the graph has dynamic non-batch dimensions that must become Arrow `fixed_size_list` widths. Explicit schema overrides remain available when you need a narrower or more stable public contract than raw ONNX metadata.
+## Proof Of Concept Benchmark Snapshot
 
-For quick client-side load checks against the Flight service, use the Locust harness in `benchmarks/locust_arrow_flight`:
+As a local CPU-only proof of concept, the repository now includes a matched-baseline open-loop benchmark harness in [crates/iskander-bench](/Users/arsengumin/projects/iskander/crates/iskander-bench). One representative `movielens-two-tower` run used:
 
-```bash
-uv run benchmarks/locust_arrow_flight/run_locust.py --host grpc://127.0.0.1:50051
-```
+- batch size: `128`
+- offered load: `3000 req/s`
+- duration: `90s`
+- zero drops and zero errors for all three SUTs
 
-For side-by-side transport comparisons, the repository also includes an `MLServer` gRPC benchmark for the same `movielens-two-tower` ONNX artifact in `benchmarks/mlserver_movielens` and `benchmarks/locust_mlserver_grpc`. That setup pins `onnxruntime` to the same practical settings as the Iskander example config (`CPUExecutionProvider`, `intra_threads=4`, `inter_threads=1`, `level3`, sequential execution, memory pattern enabled). Its `MLServer` server config keeps `parallel_workers = 0` for a matched baseline without the extra worker-pool IPC hop; raise it separately if you want to measure MLServer's scale-out mode instead of a transport-aligned baseline.
+| SUT | Transport | p50 | p95 | p99 | p99.9 | avg |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Iskander | Arrow Flight | 709 us | 1181 us | 3427 us | 8746 us | 815 us |
+| Iskander | OIP v2 gRPC | 941 us | 1533 us | 5285 us | 14011 us | 1144 us |
+| Triton + ORT | OIP v2 gRPC | 1125 us | 3550 us | 7698 us | 16555 us | 1536 us |
+
+In this snapshot, all three systems sustained the same fixed offered load, and Iskander over Arrow Flight showed the lowest client-observed latency. Iskander over OIP v2 also stayed below Triton on the same request shape and ORT-aligned CPU baseline.
+
+These numbers are a proof-of-concept snapshot, not a universal claim. They come from one local matched-baseline setup and should be read together with the methodology in [BENCHMARK.md](/Users/arsengumin/projects/iskander/BENCHMARK.md) and the raw artifacts in `results/benchmarks/2026-05-08-matched-baseline/`.
 
 ## Use Cases
 
